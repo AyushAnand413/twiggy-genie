@@ -1,17 +1,16 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
 
-from app.accounts import router
-from app.db import make_engine, session
-from app.settings import Settings
+from app.accounts.routes import router
+from app.core.database import DB, make_engine
+from app.core.settings import Settings
 from app.transport import rest
-from app.transport.mcp_server import MCP
+from app.transport.mcp.server import MCP
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -52,7 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/ready")
-    def ready(db: Session = Depends(session)):
+    def ready(db: DB):
         try:
             db.execute(text("SELECT 1"))
         except SQLAlchemyError:

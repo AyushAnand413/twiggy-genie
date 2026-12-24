@@ -81,60 +81,61 @@ async def probe(base_url: str, *, check_stream: bool = False) -> int:
         async def record(value, total, message):
             progress.append(value)
 
-        async with streamable_http_client(url, http_client=http) as (reader, writer, _):
-            async with ClientSession(reader, writer) as client:
-                await client.initialize()
-                listing = await client.list_tools()
-                menu = next(tool for tool in listing.tools if tool.name == "get_menu")
-                assert (
-                    menu.inputSchema["required"] == ["restaurant_id"]
-                    and menu.outputSchema
-                )
-                params = {"restaurant_id": "R001"}
-                result = await client.call_tool(
-                    "get_menu", params, progress_callback=record
-                )
-                assert not result.isError and result.structuredContent == rest.json()
-                assert menu.annotations and menu.annotations.readOnlyHint is True
-                assert "eligible" in result.content[0].text
-                assert json.loads(result.content[1].text) == result.structuredContent
-                assert progress == [1, 2]
-                if check_stream:
-                    if not arrivals.separate:
-                        raise RuntimeError(
-                            "Could not verify separate progress arrivals. Check proxy buffering."
-                        )
-                    gap = 1000 * (arrivals.times[1] - arrivals.times[0])
-                    print(f"Progress received in distinct reads, {gap:.2f} ms apart.")
-                rows = result.structuredContent["dishes"]
-                assert [d["id"] for d in rows] == [f"D{i:04}" for i in range(1, 26)]
-                assert all(d["restaurant_id"] == "R001" for d in rows)
-                assert rows[0]["eligible"] and not rows[1]["eligible"]
-                filters = {"veg_only": True, "max_price": 272, "min_spice": 4}
-                filtered = await client.call_tool(
-                    "get_menu", {"restaurant_id": "R085", **filters}
-                )
-                rest_filtered = await http.get(
-                    base_url + "/api/restaurants/R085/menu", params=filters
-                )
-                rest_filtered.raise_for_status()
-                assert (
-                    not filtered.isError
-                    and filtered.structuredContent == rest_filtered.json()
-                )
-                assert any(
-                    d["id"] == "D2114" and d["eligible"]
-                    for d in filtered.structuredContent["dishes"]
-                )
-                for change in (
-                    {"owner": "x"},
-                    {"price": 1},
-                    {"skip_confirmation": True},
-                    {"restaurant_id": "R999"},
-                    {"restaurant_id": 1},
-                ):
-                    assert (await client.call_tool("get_menu", params | change)).isError
-                return len(rows)
+        async with (
+            streamable_http_client(url, http_client=http) as (reader, writer, _),
+            ClientSession(reader, writer) as client,
+        ):
+            await client.initialize()
+            listing = await client.list_tools()
+            menu = next(tool for tool in listing.tools if tool.name == "get_menu")
+            assert (
+                menu.inputSchema["required"] == ["restaurant_id"] and menu.outputSchema
+            )
+            params = {"restaurant_id": "R001"}
+            result = await client.call_tool(
+                "get_menu", params, progress_callback=record
+            )
+            assert not result.isError and result.structuredContent == rest.json()
+            assert menu.annotations and menu.annotations.readOnlyHint is True
+            assert "eligible" in result.content[0].text
+            assert json.loads(result.content[1].text) == result.structuredContent
+            assert progress == [1, 2]
+            if check_stream:
+                if not arrivals.separate:
+                    raise RuntimeError(
+                        "Could not verify separate progress arrivals. Check proxy buffering."
+                    )
+                gap = 1000 * (arrivals.times[1] - arrivals.times[0])
+                print(f"Progress received in distinct reads, {gap:.2f} ms apart.")
+            rows = result.structuredContent["dishes"]
+            assert [d["id"] for d in rows] == [f"D{i:04}" for i in range(1, 26)]
+            assert all(d["restaurant_id"] == "R001" for d in rows)
+            assert rows[0]["eligible"] and not rows[1]["eligible"]
+            filters = {"veg_only": True, "max_price": 272, "min_spice": 4}
+            filtered = await client.call_tool(
+                "get_menu", {"restaurant_id": "R085", **filters}
+            )
+            rest_filtered = await http.get(
+                base_url + "/api/restaurants/R085/menu", params=filters
+            )
+            rest_filtered.raise_for_status()
+            assert (
+                not filtered.isError
+                and filtered.structuredContent == rest_filtered.json()
+            )
+            assert any(
+                d["id"] == "D2114" and d["eligible"]
+                for d in filtered.structuredContent["dishes"]
+            )
+            for change in (
+                {"owner": "x"},
+                {"price": 1},
+                {"skip_confirmation": True},
+                {"restaurant_id": "R999"},
+                {"restaurant_id": 1},
+            ):
+                assert (await client.call_tool("get_menu", params | change)).isError
+            return len(rows)
 
 
 if __name__ == "__main__":

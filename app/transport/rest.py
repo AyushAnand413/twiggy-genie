@@ -1,12 +1,11 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.catalog.menu import MenuNotFound, get_menu
 from app.catalog.models import RestaurantID
-from app.db import session
-from app.security import authenticate, bearer, browser_user
+from app.core.database import DB
+from app.core.security import authenticate, bearer, browser_user
 from app.transport.contracts import MenuFilters, MenuQuery, MenuResult
 
 router = APIRouter()
@@ -17,7 +16,7 @@ def menu(
     restaurant_id: RestaurantID,
     filters: Annotated[MenuFilters, Query()],
     request: Request,
-    db: Session = Depends(session),
+    db: DB,
 ) -> MenuResult:
     if "authorization" in request.headers:
         actor = authenticate(db, bearer(request))

@@ -1,10 +1,11 @@
 from collections.abc import Iterator
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
-from app.settings import Settings
+from app.core.settings import Settings
 
 
 def make_engine(settings: Settings) -> Engine:
@@ -23,3 +24,6 @@ def make_engine(settings: Settings) -> Engine:
 def session(request: Request) -> Iterator[Session]:
     with Session(request.app.state.engine) as db:
         yield db
+
+
+DB = Annotated[Session, Depends(session)]

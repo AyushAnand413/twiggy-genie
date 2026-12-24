@@ -10,8 +10,8 @@ from sqlalchemy import MetaData, Table
 from sqlalchemy.dialects.postgresql import insert
 
 from app.catalog.models import Dish, Restaurant
-from app.db import make_engine
-from app.settings import Settings
+from app.core.database import make_engine
+from app.core.settings import Settings
 
 
 class SeedReport(NamedTuple):

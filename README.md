@@ -51,6 +51,21 @@ Price and spice bounds include the specified values. Extra exclusions flag confl
 
 Use `structuredContent` for application logic. For text-only clients the first content block summarizes availability and the second contains the same menu as JSON. If `isError` is true, the first block holds a code and the next explains how to recover.
 
+## Backend layout
+
+`app/main.py` wires one FastAPI application to PostgreSQL and the MCP server. The startup, migration and seed commands above work from the repository root.
+
+| Package | Responsibility |
+| --- | --- |
+| `app/core/` | Settings, database sessions, credential checks, CSRF and rate limits |
+| `app/accounts/` | HTTP routes and cookies in `routes.py`, validation in `schemas.py`, account transactions in `service.py` |
+| `app/catalog/` | Source models, seeding, city fallback coordinates and the shared menu query |
+| `app/commerce/policy.py` | Eligibility checks for a single portion |
+| `app/transport/` | Shared menu contracts and the REST adapter |
+| `app/transport/mcp/` | Streamable HTTP and bearer authentication in `server.py`, tool registration and progress in `tools.py`, client errors in `errors.py` |
+
+To trace a menu request, follow `rest.py` or `mcp/tools.py` into `catalog/menu.py`. Both pass the authenticated account to `get_menu`, which loads the saved profile and checks each dish against the same policy.
+
 ## Tests
 
 Export `TEST_DATABASE_URL` in your shell. The database name must end in `_test`. The suite uses a random schema and drops only that schema. No existing application database is required.

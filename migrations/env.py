@@ -1,7 +1,7 @@
 from alembic import context
 
-from app.db import make_engine
-from app.settings import Settings
+from app.core.database import make_engine
+from app.core.settings import Settings
 
 engine = make_engine(Settings())
 try:

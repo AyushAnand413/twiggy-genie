@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.catalog.models import Dish
 from app.commerce.policy import menu_conflicts
-from app.security import Principal
+from app.core.security import Principal
 from app.transport.contracts import MenuDish, MenuQuery, MenuResult
 
 

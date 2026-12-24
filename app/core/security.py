@@ -4,11 +4,11 @@ from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
 from uuid import UUID, uuid4
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.db import session
+from app.core.database import DB
 
 COOKIE = "__Host-twiggy"
 LIFETIMES = {
@@ -36,9 +36,13 @@ def issue(db: Session, owner: UUID, kind: str) -> dict[str, str]:
         INSERT INTO credentials (id,user_id,kind,digest,expires_at)
         VALUES (:key,:owner,:kind,:digest,now()+:ttl)
     """),
-        dict(
-            key=key, owner=owner, kind=kind, digest=digest(token), ttl=LIFETIMES[kind]
-        ),
+        {
+            "key": key,
+            "owner": owner,
+            "kind": kind,
+            "digest": digest(token),
+            "ttl": LIFETIMES[kind],
+        },
     )
     return {"id": str(key), "token": token}
 
@@ -77,7 +81,7 @@ def csrf(token: str) -> str:
     return digest("csrf:" + token)
 
 
-def browser_user(request: Request, db: Session = Depends(session)) -> Principal:
+def browser_user(request: Request, db: DB) -> Principal:
     token = request.cookies.get(COOKIE, "")
     actor = authenticate(db, token, browser=True)
     if request.method not in {"GET", "HEAD"}:

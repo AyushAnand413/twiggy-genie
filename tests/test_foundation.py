@@ -72,8 +72,8 @@ PROFILE = {"diet": "veg", "city": "Bengaluru", "allergens": ["peanut"]}
 
 @pytest.fixture
 def client(seeded):
+    from app.core.settings import Settings
     from app.main import create_app
-    from app.settings import Settings
 
     with TestClient(
         create_app(Settings(public_origin=ORIGIN)),
@@ -239,8 +239,8 @@ def test_live_streamable_http_mcp(seeded):
 
     import uvicorn
 
+    from app.core.settings import Settings
     from app.main import create_app
-    from app.settings import Settings
     from scripts.probe import probe
 
     async def exercise():
