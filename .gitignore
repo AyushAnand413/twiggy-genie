@@ -1,0 +1,51 @@
+# Only the root README belongs in the submission branch.
+*.[mM][dD]
+*.markdown
+!/README.md
+
+# Local configuration and credentials
+.local/
+.venv/
+venv/
+.env
+.env.*
+!/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python, test and build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.tox/
+htmlcov/
+.coverage*
+*.egg-info/
+dist/
+build/
+
+# Local data, logs and evaluation traces
+*.log
+*.dump
+*.sql
+*.jsonl
+*.sqlite
+*.sqlite3
+*.db
+*.backup
+pgdata/
+intents.json
+
+# Deployment, editor and OS files
+.vercel/
+node_modules/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
