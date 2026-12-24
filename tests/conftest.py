@@ -1,0 +1,45 @@
+import os
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+
+@pytest.fixture(scope="session")
+def database():
+    """Only ever create/drop our own temporary schema in a dedicated test DB."""
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url or not (make_url(url).database or "").endswith("_test"):
+        pytest.fail(
+            "Set TEST_DATABASE_URL to a dedicated PostgreSQL database ending in _test"
+        )
+    from alembic import command
+    from alembic.config import Config
+
+    schema = "case_" + uuid4().hex
+    admin = create_engine(url)
+    with admin.begin() as conn:
+        conn.execute(text(f"CREATE SCHEMA {schema}"))
+    test_url = make_url(url).update_query_dict({"options": f"-csearch_path={schema}"})
+    engine = create_engine(test_url)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("DATABASE_URL", test_url.render_as_string(hide_password=False))
+            command.upgrade(Config("alembic.ini"), "head")
+            yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        admin.dispose()
+
+
+@pytest.fixture(scope="session")
+def seeded(database):
+    from pathlib import Path
+
+    from app.catalog.seed import seed_catalog
+
+    seed_catalog(Path("data"))
+    return database
