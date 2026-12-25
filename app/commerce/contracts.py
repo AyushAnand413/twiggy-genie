@@ -1,4 +1,5 @@
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -17,8 +18,15 @@ class Constraints(Input):
     max_eta_minutes: int | None = Field(
         None, gt=0, le=1440, description="Maximum delivery time for the entire cart."
     )
-    veg_only: bool = False
-    exclusions: list[Allergen] = Field(default_factory=list, max_length=7)
+    veg_only: bool = Field(
+        False,
+        description="Keep the entire order vegetarian. Saved diet rules still apply.",
+    )
+    exclusions: list[Allergen] = Field(
+        default_factory=list,
+        max_length=7,
+        description="Extra allergens to exclude from every line, in addition to the saved profile.",
+    )
 
     @field_validator("exclusions")
     @classmethod
@@ -38,8 +46,12 @@ class Constraints(Input):
 
 
 class Preferences(Input):
-    min_spice: int = Field(0, ge=0, le=5)
-    max_spice: int = Field(5, ge=0, le=5)
+    min_spice: int = Field(
+        0, ge=0, le=5, description="Minimum dish spice from 0 to 5, at most max_spice."
+    )
+    max_spice: int = Field(
+        5, ge=0, le=5, description="Maximum dish spice from 0 to 5, at least min_spice."
+    )
 
     @model_validator(mode="after")
     def valid_range(self):
@@ -52,7 +64,7 @@ class Write(Input):
     request_id: str | None = Field(
         None,
         pattern=r"^[a-zA-Z0-9._:-]{1,128}$",
-        description="Unique per operation. Retry only with identical arguments.",
+        description="Choose a fresh ID for each new action, including the second approval. Reuse only for an identical retry.",
     )
 
 
@@ -61,12 +73,14 @@ class Versioned(Write):
         None,
         ge=0,
         le=2**63 - 1,
-        description="Version from view_cart. Required for destructive edits and switches.",
+        description="Current version from view_cart. Required for set, remove, replace and restaurant switches.",
     )
 
 
 class CartEdit(Versioned):
-    dish_id: DishID = Field(description="Exact target dish ID.")
+    dish_id: DishID = Field(
+        description="Exact dish ID. For replace, supply the new ID here and the previous ID in old_dish_id."
+    )
     operation: Literal["add", "set", "remove", "replace", "switch"] = Field(
         "add",
         description="Add portions, set an absolute quantity, remove a line, replace old_dish_id or switch restaurants after reviewing the priced proposal.",
@@ -75,7 +89,7 @@ class CartEdit(Versioned):
     quantity: Quantity = Field(1, description="Whole portions, 1–99.")
     constraints: Constraints = Field(
         default_factory=Constraints,
-        description="Additional order restrictions, retained through edits and restaurant switches.",
+        description="Copy order-wide max_price, max_eta_minutes, veg_only and exclusions here. Search filters are not saved. Restrictions persist across edits and switches.",
     )
     preferences: Preferences | None = Field(
         None, description="Spice limits for this dish alone."
@@ -153,3 +167,22 @@ class Order(Cart):
     order_id: str
     placed_at: str
     can_cancel: bool = True
+
+
+class Track(Input):
+    order_id: UUID = Field(
+        strict=False, description="Order ID returned by place_order."
+    )
+
+
+class Cancel(Track, Write):
+    pass
+
+
+class OrderStatus(Cart):
+    order_id: UUID
+    placed_at: str
+    status: Literal[
+        "PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"
+    ]
+    can_cancel: bool

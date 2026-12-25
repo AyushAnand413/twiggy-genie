@@ -228,36 +228,14 @@ def test_mcp_credential_boundaries(client, seeded):
     )
 
 
-def test_live_streamable_http_mcp(seeded):
+def test_live_streamable_http_mcp(live_server):
     import asyncio
-    import socket
 
-    import uvicorn
-
-    from app.core.settings import Settings
-    from app.main import create_app
     from scripts.probe import probe
 
     async def exercise():
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-            app = create_app(Settings(public_origin=url))
-            server = uvicorn.Server(
-                uvicorn.Config(app, log_level="error", ws="none", access_log=False)
-            )
-            task = asyncio.create_task(server.serve(sockets=[sock]))
-            try:
-                async with asyncio.timeout(30):
-                    while not server.started:
-                        if task.done():
-                            await task
-                            pytest.fail("Server did not start")
-                        await asyncio.sleep(0.02)
-                    assert await probe(url, checkout=True) == 25
-            finally:
-                server.should_exit = True
-                await task
+        async with live_server() as url:
+            assert await probe(url, checkout=True) == 25
 
     asyncio.run(exercise())
 

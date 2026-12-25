@@ -61,3 +61,54 @@ def client(seeded):
         headers={"origin": origin},
     ) as api:
         yield api
+
+
+@pytest.fixture
+def stock(seeded):
+    def reset(**items):
+        with seeded.begin() as db:
+            db.execute(text("DELETE FROM inventory"))
+            if items:
+                db.execute(
+                    text("INSERT INTO inventory VALUES (:dish,:remaining)"),
+                    [{"dish": d, "remaining": n} for d, n in items.items()],
+                )
+
+    yield reset
+    reset()
+
+
+@pytest.fixture
+def live_server(seeded):
+    import asyncio
+    import socket
+    from contextlib import asynccontextmanager
+
+    import uvicorn
+
+    from app.core.settings import Settings
+    from app.main import create_app
+
+    @asynccontextmanager
+    async def serve():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            app = create_app(Settings(public_origin=url))
+            server = uvicorn.Server(
+                uvicorn.Config(app, log_level="error", ws="none", access_log=False)
+            )
+            task = asyncio.create_task(server.serve(sockets=[sock]))
+            try:
+                async with asyncio.timeout(30):
+                    while not server.started:
+                        if task.done():
+                            await task
+                            pytest.fail("Server did not start")
+                        await asyncio.sleep(0.02)
+                    yield url
+            finally:
+                server.should_exit = True
+                await task
+
+    return serve

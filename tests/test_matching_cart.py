@@ -146,6 +146,8 @@ def test_search_schemas(client, access):
         "add_to_cart",
         "preview_order",
         "place_order",
+        "track_order",
+        "cancel_order",
     }
     assert tools["get_menu"]["inputSchema"]["required"] == ["restaurant_id"]
     search = tools["search_restaurants"]

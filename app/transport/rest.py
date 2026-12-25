@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -8,7 +9,19 @@ from app.catalog.paging import StaleCursor
 from app.catalog.search import search
 from app.commerce.cart import edit_cart, view_cart
 from app.commerce.checkout import place_order, preview_order
-from app.commerce.contracts import Cart, CartEdit, Order, Place, Preview, Review
+from app.commerce.contracts import (
+    Cancel,
+    Cart,
+    CartEdit,
+    Order,
+    OrderStatus,
+    Place,
+    Preview,
+    Review,
+    Track,
+    Write,
+)
+from app.commerce.orders import cancel_order, track_order
 from app.core.database import DB
 from app.core.security import Principal, authenticate, bearer, browser_user
 from app.transport.contracts import (
@@ -79,3 +92,25 @@ def review(command: Preview, request: Request, db: DB) -> Review:
 @router.post("/api/orders")
 def place(command: Place, request: Request, db: DB) -> Order | Review:
     return place_order(db, reader(request, db), command)
+
+
+@router.get("/api/orders/{order_id}")
+def track(order_id: UUID, request: Request, db: DB) -> OrderStatus:
+    actor = reader(request, db)
+    if request.query_params:
+        raise HTTPException(422, "Invalid request")
+    return track_order(db, actor, Track(order_id=order_id))
+
+
+@router.post("/api/orders/{order_id}/cancel")
+def cancel(
+    order_id: UUID, request: Request, db: DB, command: Write | None = None
+) -> OrderStatus:
+    actor = reader(request, db)
+    if request.query_params:
+        raise HTTPException(422, "Invalid request")
+    return cancel_order(
+        db,
+        actor,
+        Cancel(order_id=order_id, request_id=command.request_id if command else None),
+    )

@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-A food-ordering simulator built with FastAPI and PostgreSQL. It supports customer accounts, isolated evaluator identities and two read-only MCP tools, `search_restaurants` and `get_menu`. Cart edits, purchases, chat and scored evaluations are future work. No model key is needed.
+A food-ordering simulator built with FastAPI and PostgreSQL. Eight authenticated MCP tools support discovery, cart edits, checkout, tracking and cancellation. REST and MCP share accounts and commerce rules. No model key is needed.
 
 ## Run locally
 
@@ -99,6 +99,27 @@ Price and spice bounds include the specified values. Extra exclusions flag confl
 
 Use `structuredContent` for application logic. For text-only clients the first content block summarizes availability and the second contains the same menu as JSON. If `isError` is true, the first block holds a code and the next explains how to recover.
 
+## Try an order
+
+Use the same bearer for every call. With the Bengaluru profile above, the following MCP calls exercise the complete flow.
+
+| Tool | Arguments | Expected result |
+| --- | --- | --- |
+| `search_restaurants` | `{"query":"Idli"}` | Eligible choices with estimated delivery times |
+| `get_menu` | `{"restaurant_id":"R001"}` | D0005, Idli Sambar, INR 286 |
+| `add_to_cart` | `{"dish_id":"D0005"}` | One portion in a fresh cart |
+| `view_cart` | `{}` | Current cart and version |
+| `preview_order` | `{}` | Quote, destination, expiry and confirmation ID |
+| `place_order` | `{"confirmation_id":"<from preview>"}` | After explicit approval, an order ID |
+| `track_order` | `{"order_id":"<from placement>"}` | Current status and `can_cancel` |
+| `cancel_order` | `{"order_id":"<from placement>"}` | CANCELLED if still eligible |
+
+Only place an order after the customer approves the exact quote. Above INR 2,000, ask for a second approval and use the new confirmation ID. For a safe retry of a write, include a unique `request_id` from the first call and repeat identical arguments.
+
+Use `GET /api/orders/{order_id}` to track over REST and `POST /api/orders/{order_id}/cancel` to cancel with an optional JSON body containing `request_id`. Both require the owner. A placement retry returns the original receipt. Track the order for its current state.
+
+The demo advances from PLACED to ACCEPTED at 20 seconds, PREPARING at 40, OUT_FOR_DELIVERY at 70 and DELIVERED at 100. These times are independent of the travel estimate. Cancel before second 40. Repeated cancellation leaves the order CANCELLED and restores debited portions only once. The supplied catalogue has no finite counts. Tests use isolated stock fixtures.
+
 ## Backend layout
 
 `app/main.py` wires one FastAPI application to PostgreSQL and the MCP server. The startup, migration and seed commands above work from the repository root.
@@ -108,7 +129,7 @@ Use `structuredContent` for application logic. For text-only clients the first c
 | `app/core/` | Settings, database sessions, credential checks, CSRF and rate limits |
 | `app/accounts/` | HTTP routes and cookies in `routes.py`, validation in `schemas.py`, account transactions in `service.py` |
 | `app/catalog/` | Source models, seeding, delivery estimates, city fallback coordinates, search and menu queries |
-| `app/commerce/policy.py` | Shared dietary restrictions, exclusions, quantity and budget checks |
+| `app/commerce/` | Food policy, versioned carts, checkout, order lifecycle and stock transactions |
 | `app/transport/` | Shared search and menu contracts and the REST adapter |
 | `app/transport/mcp/` | Streamable HTTP and bearer authentication in `server.py`, tool registration and progress in `tools.py`, client errors in `errors.py` |
 
@@ -121,8 +142,12 @@ Export `TEST_DATABASE_URL` in your shell. The database name must end in `_test`.
 ```powershell
 python -m pytest tests/test_foundation.py -q
 python -m pytest tests/test_matching_cart.py -q -k "policy or search or eta"
+python -m pytest tests/test_orders.py tests/test_remote_mcp.py -q
+python -m pytest tests/test_mcp_audit.py -q
 python -m pytest -q
 ```
+
+The MCP regression tests use isolated evaluator identities. They cover invalid edits, dietary constraints, ranked choices, stale approvals, two-stage checkout and safe retries. The SDK tests use a loopback Uvicorn server. These checks do not measure model reasoning or public endpoint availability.
 
 ## Deployment checks
 

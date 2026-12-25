@@ -270,5 +270,5 @@ class SearchResult(BaseModel):
     )
     choices: list[Choice] = Field(
         max_length=3,
-        description="Up to three distinct choices for display, preferring different dish families.",
+        description="Up to three choices in rank order, preferring different dish families. For follow-ups use the dish_id at the displayed position, which can differ from the same position in matches.",
     )
