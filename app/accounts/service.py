@@ -17,6 +17,7 @@ from app.accounts.schemas import (
     TokenResponse,
 )
 from app.catalog.cities import POINTS
+from app.commerce.operations import retire
 from app.core.security import Principal, issue
 
 passwords = PasswordHasher()
@@ -185,6 +186,7 @@ def edit_profile(edit: ProfileEdit, actor: Principal, db: Session):
         """),
             values | {"uid": actor.user_id},
         )
+        retire(db, actor.user_id)
     result = profile_row(db, actor.user_id)
     db.commit()
     return result

@@ -139,7 +139,14 @@ def test_search_schemas(client, access):
 
     listing = rpc(client, access, "tools/list", {})["result"]["tools"]
     tools = {t["name"]: t for t in listing}
-    assert set(tools) == {"get_menu", "search_restaurants"}
+    assert set(tools) == {
+        "get_menu",
+        "search_restaurants",
+        "view_cart",
+        "add_to_cart",
+        "preview_order",
+        "place_order",
+    }
     assert tools["get_menu"]["inputSchema"]["required"] == ["restaurant_id"]
     search = tools["search_restaurants"]
     assert search["annotations"]["readOnlyHint"] and search["outputSchema"]
@@ -658,3 +665,127 @@ def test_search_restaurant_missing_dish_explains_scope(client, access, filters):
         "Dosa Junction 97" in data["explanation"] and "city" not in data["explanation"]
     )
     assert not data["alternatives"]
+
+
+def edit(client, access, dish_id="D2114", **kwargs):
+    return client.post(
+        "/api/cart", headers=access, json=dict(dish_id=dish_id, **kwargs)
+    ).json()
+
+
+def test_cart_rules_and_replay(client, access):
+    args = {
+        "request_id": "first",
+        "constraints": {"max_price": 300, "max_eta_minutes": 30},
+        "preferences": {"min_spice": 4},
+    }
+    first = edit(client, access, **args)
+    assert first.get("total") == 272
+    assert first["version"] == 1 and first["eta_minutes"] == 20
+    assert call(client, access, dict(dish_id="D2114", **args), "add_to_cart")[
+        "structuredContent"
+    ] == first | {"replayed": True}
+    assert (
+        edit(client, access, request_id="first", quantity=2)["code"]
+        == "REQUEST_CONFLICT"
+    )
+    assert (
+        edit(
+            client,
+            access,
+            operation="set",
+            quantity=2,
+            expected_version=1,
+            constraints={"max_price": 999},
+        )["code"]
+        == "OVER_BUDGET"
+    )
+    assert (
+        edit(
+            client,
+            access,
+            "D2103",
+            operation="replace",
+            old_dish_id="D2114",
+            expected_version=1,
+        )["code"]
+        == "ALLERGEN_CONFLICT"
+    )
+    assert call(client, access, {}, "view_cart")["structuredContent"] == first
+    assert (
+        edit(
+            client,
+            access,
+            "D2101",
+            operation="replace",
+            old_dish_id="D2114",
+            expected_version=1,
+        )["version"]
+        == 2
+    )
+
+
+def test_cart_switch_and_preferences(client, access):
+    edit(
+        client,
+        access,
+        constraints={"max_price": 600, "veg_only": True, "exclusions": ["soy"]},
+        preferences={"min_spice": 4},
+    )
+    two = edit(client, access, "D2101")
+    assert two.get("total") == 544
+    assert edit(client, access, "D2421")["cart"] == two
+    assert (
+        edit(client, access, "D2101", operation="remove")["code"] == "VERSION_REQUIRED"
+    )
+    assert (
+        edit(client, access, "D2101", operation="remove", expected_version=2)["version"]
+        == 3
+    )
+    assert (
+        edit(client, access, "D2421", switch_restaurant=True, expected_version=2)[
+            "code"
+        ]
+        == "CART_CHANGED"
+    )
+    assert (
+        edit(
+            client,
+            access,
+            "D2421",
+            switch_restaurant=True,
+            expected_version=3,
+            quantity=3,
+        )["code"]
+        == "OVER_BUDGET"
+    )
+    assert edit(client, access, "D2421")["code"] == "SWITCH_REQUIRED"
+    new = edit(client, access, "D2421", switch_restaurant=True, expected_version=3)
+    assert new["constraints"] == two["constraints"] and new["version"] == 4
+    assert [line["dish_id"] for line in new["lines"]] == ["D2421"]
+    assert (
+        edit(client, access, "D2421", operation="remove", expected_version=4)[
+            "constraints"
+        ]["max_price"]
+        is None
+    )
+
+
+def test_cart_inputs(client, access):
+    for q in [0, -1, True, 1.5, "2", 100, 10**50]:
+        assert (
+            client.post(
+                "/api/cart", headers=access, json={"dish_id": "D2114", "quantity": q}
+            ).status_code
+            == 422
+        )
+    for field in ["price", "owner", "skip_confirmation"]:
+        assert (
+            call(client, access, {"dish_id": "D2114", field: 1}, "add_to_cart")[
+                "content"
+            ][0]["text"]
+            == "INVALID_ARGUMENT"
+        )
+    assert edit(client, access, "D9999")["code"] == "NOT_FOUND"
+    assert edit(client, access, "D0301")["code"] == "CLOSED"
+    assert client.get("/api/cart", headers=access).json()["version"] == 0

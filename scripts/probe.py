@@ -42,7 +42,9 @@ class ObservedStream(httpx.AsyncByteStream):
         await self.source.aclose()
 
 
-async def probe(base_url: str, *, check_stream: bool = False) -> int:
+async def probe(
+    base_url: str, *, check_stream: bool = False, checkout: bool = False
+) -> int:
     if not __debug__:
         raise RuntimeError("Probe requires Python assertions enabled")
     arrivals = ProgressArrivals()
@@ -175,6 +177,24 @@ async def probe(base_url: str, *, check_stream: bool = False) -> int:
                 not selected.isError
                 and selected.structuredContent["restaurant_id"] == ids[1]
             )
+            if checkout:
+                draft = await client.call_tool("add_to_cart", {"dish_id": "D2114"})
+                assert not draft.isError and draft.structuredContent["total"] == 272
+                assert (
+                    await client.call_tool("view_cart", {})
+                ).structuredContent == draft.structuredContent
+                quote = await client.call_tool("preview_order", {})
+                assert not quote.isError
+                params = {
+                    "confirmation_id": quote.structuredContent["confirmation_id"],
+                    "request_id": "sdk",
+                }
+                order = await client.call_tool("place_order", params)
+                assert (
+                    not order.isError and order.structuredContent["status"] == "PLACED"
+                )
+                retry = await http.post(base_url + "/api/orders", json=params)
+                assert retry.json() == order.structuredContent | {"replayed": True}
             return len(rows)
 
 

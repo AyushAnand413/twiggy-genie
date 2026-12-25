@@ -12,6 +12,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.accounts.routes import router
 from app.accounts.service import PasswordBusy
+from app.commerce.operations import Rejected
 from app.core.database import DB, make_engine
 from app.core.settings import Settings
 from app.transport import rest
@@ -57,6 +58,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Retry-After": "1"},
         )
 
+    @app.exception_handler(Rejected)
+    async def rejected(request: Request, exc: Rejected):
+        return JSONResponse(
+            exc.data(), status_code=404 if exc.code == "NOT_FOUND" else 409
+        )
+
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):
         return JSONResponse({"detail": "Invalid request"}, status_code=422)
@@ -89,7 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             if not db.scalar(
                 text("""
-                SELECT EXISTS(SELECT 1 FROM alembic_version WHERE version_num='002_accounts')
+                SELECT EXISTS(SELECT 1 FROM alembic_version WHERE version_num='005_switch')
                    AND EXISTS(SELECT 1 FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id)
             """)
             ):

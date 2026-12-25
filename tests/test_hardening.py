@@ -342,9 +342,9 @@ def test_ready_requires_current_seeded_schema(client, seeded):
         client.app.dependency_overrides[session] = lambda: db
         try:
             for sql in [
-                "DELETE FROM dishes",
+                "DELETE FROM cart_lines; DELETE FROM inventory; DELETE FROM dishes",
                 "UPDATE alembic_version SET version_num='old'",
-                "DROP TABLE dishes",
+                "DROP TABLE dishes CASCADE",
             ]:
                 db.execute(text(sql))
                 assert client.get("/ready").status_code == 503
