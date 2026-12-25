@@ -1,7 +1,7 @@
 """Read-only discovery. Only structured catalogue fields enter the search."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Sequence
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -76,16 +76,17 @@ def rank(choice: Choice, query: SearchQuery) -> tuple:
     )
 
 
-def shortlist(ranked: Iterable[Choice]) -> list[Choice]:
+def shortlist(ranked: Sequence[Choice]) -> list[Choice]:
+    """Prefer distinct families, then display the selected dishes in rank order."""
     first, repeats = [], []
     seen = set()
-    for item in ranked:
+    for index, item in enumerate(ranked):
         key = family(item.dish_name)
-        (repeats if key in seen else first).append(item)
+        (repeats if key in seen else first).append(index)
         seen.add(key)
         if len(first) == 3:
             break
-    return (first + repeats)[:3]
+    return [ranked[index] for index in sorted((first + repeats)[:3])]
 
 
 _REASONS = {

@@ -18,21 +18,6 @@ def race(left, right):
         return [job.result(timeout=10) for job in jobs]
 
 
-@pytest.fixture
-def stock(seeded):
-    def reset(**items):
-        with seeded.begin() as db:
-            db.execute(text("DELETE FROM inventory"))
-            if items:
-                db.execute(
-                    text("INSERT INTO inventory VALUES (:dish,:remaining)"),
-                    [{"dish": d, "remaining": n} for d, n in items.items()],
-                )
-
-    yield reset
-    reset()
-
-
 def test_last_serving(client, seeded, stock):
     from sqlalchemy import event
 
