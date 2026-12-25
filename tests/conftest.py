@@ -56,6 +56,8 @@ def client(seeded):
     with TestClient(
         create_app(Settings(public_origin=origin)),
         base_url=origin,
+        # Independent clients must not consume each other’s rate limits.
+        client=(uuid4().hex, 50000),
         headers={"origin": origin},
     ) as api:
         yield api

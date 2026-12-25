@@ -254,7 +254,7 @@ def test_live_streamable_http_mcp(seeded):
                             await task
                             pytest.fail("Server did not start")
                         await asyncio.sleep(0.02)
-                    assert await probe(url) == 25
+                    assert await probe(url, checkout=True) == 25
             finally:
                 server.should_exit = True
                 await task

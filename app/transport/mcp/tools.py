@@ -1,10 +1,11 @@
+import json
 import logging
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server.lowlevel import Server
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -13,6 +14,10 @@ from starlette.concurrency import run_in_threadpool
 from app.catalog.menu import MenuNotFound, get_menu
 from app.catalog.paging import StaleCursor
 from app.catalog.search import search
+from app.commerce.cart import edit_cart, view_cart
+from app.commerce.checkout import place_order, preview_order
+from app.commerce.contracts import Cart, CartEdit, Input, Order, Place, Preview, Review
+from app.commerce.operations import Rejected
 from app.core.security import Principal
 from app.transport.contracts import MenuQuery, MenuResult, SearchQuery, SearchResult
 from app.transport.mcp import errors
@@ -51,6 +56,49 @@ TOOLS = {
     MENU_TOOL.name: (MENU_TOOL, MenuQuery),
     SEARCH_TOOL.name: (SEARCH_TOOL, SearchQuery),
 }
+
+
+COMMERCE = {
+    "preview_order": (
+        Preview,
+        Review,
+        preview_order,
+        "Review the cart and destination. Replaces the prior review. No stock held and no order placed.",
+    ),
+    "place_order": (
+        Place,
+        Order | Review,
+        place_order,
+        "Place only after explicit approval. SECOND_CONFIRMATION_REQUIRED needs a new yes and the new ID. Retry only with identical request_id and input.",
+    ),
+    "view_cart": (
+        Input,
+        Cart,
+        view_cart,
+        "Read the current cart, restrictions, conflicts and version.",
+    ),
+    "add_to_cart": (
+        CartEdit,
+        Cart,
+        edit_cart,
+        "Edit a draft only. Use set for absolute quantities. For a new restaurant first add without consent. Show removed cart and proposed replacement. After consent use switch, switch_restaurant=true, expected_version and proposal_id. Retry writes only with the same request_id.",
+    ),
+}
+for name, (args, output, _, description) in COMMERCE.items():
+    TOOLS[name] = (
+        types.Tool(
+            name=name,
+            description=description,
+            inputSchema=args.model_json_schema(),
+            outputSchema=TypeAdapter(output).json_schema() | {"type": "object"},
+            annotations=types.ToolAnnotations(
+                readOnlyHint=name == "view_cart",
+                destructiveHint=name != "view_cart",
+                openWorldHint=False,
+            ),
+        ),
+        args,
+    )
 
 
 def search_content(result: SearchResult) -> list[types.TextContent]:
@@ -93,10 +141,12 @@ def register_tools(server: Server, engine: Engine) -> None:
         validators[name] = Draft202012Validator(tool.outputSchema)
 
     def read(
-        name: str, actor: Principal, query: MenuQuery | SearchQuery
+        name: str, actor: Principal, query: MenuQuery | SearchQuery | Input
     ) -> types.CallToolResult:
         with Session(engine) as db:
-            if isinstance(query, SearchQuery):
+            if name in COMMERCE:
+                result = COMMERCE[name][2](db, actor, query)
+            elif isinstance(query, SearchQuery):
                 result = search(db, actor, query)
             else:
                 result = get_menu(db, actor, query)
@@ -104,6 +154,21 @@ def register_tools(server: Server, engine: Engine) -> None:
         # bypasses the SDK's synchronous schema compilation on the event loop.
         data = result.model_dump(mode="json", warnings="error")
         validators[name].validate(data)
+        if name in COMMERCE:
+            summary = f"Cart v{result.version}, INR {result.total}. No order placed."
+            if isinstance(result, Review):
+                summary = f"{result.status}. INR {result.total} to {result.destination}. Availability checked again at checkout. Ask for explicit approval."
+            elif isinstance(result, Order):
+                summary = f"Order {result.order_id} placed for INR {result.total}."
+            if result.replayed:
+                summary = "Recorded result. " + summary
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(type="text", text=summary),
+                    types.TextContent(type="text", text=result.model_dump_json()),
+                ],
+                structuredContent=data,
+            )
         content = (
             search_content(result)
             if isinstance(result, SearchResult)
@@ -144,21 +209,49 @@ def register_tools(server: Server, engine: Engine) -> None:
                 )
 
         searching = isinstance(query, SearchQuery)
-        await notify(1, "Searching restaurants" if searching else "Reading menu")
+        await notify(
+            1,
+            name
+            if name in COMMERCE
+            else "Searching restaurants"
+            if searching
+            else "Reading menu",
+        )
         try:
             result = await run_in_threadpool(read, name, ctx.request.state.actor, query)
+        except Rejected as exc:
+            return errors.failure(
+                exc.code,
+                json.dumps(exc.data())
+                if exc.proposal
+                else exc.cart.model_dump_json()
+                if exc.cart
+                else "Check the cart and restrictions before trying again.",
+            )
         except StaleCursor:
             return errors.failure("STALE_CURSOR", "Restart the search without cursor.")
         except MenuNotFound:
             return errors.menu_not_found()
         except (SQLAlchemyError, ValidationError):
+            if name in COMMERCE:
+                return errors.failure(
+                    "COMMERCE_UNAVAILABLE",
+                    "Check the cart. Retry writes only with the original request ID.",
+                )
             if searching:
                 return errors.failure(
                     "SEARCH_UNAVAILABLE",
                     "Could not search restaurants. Retry this read later.",
                 )
             return errors.menu_unavailable()
-        await notify(2, "Search ready" if searching else "Menu ready")
+        await notify(
+            2,
+            "Done"
+            if name in COMMERCE
+            else "Search ready"
+            if searching
+            else "Menu ready",
+        )
         return result
 
     # SDK 1.27 catches exceptions inside @call_tool as tool failures. Reject
