@@ -43,3 +43,19 @@ def seeded(database):
 
     seed_catalog(Path("data"))
     return database
+
+
+@pytest.fixture
+def client(seeded):
+    from fastapi.testclient import TestClient
+
+    from app.core.settings import Settings
+    from app.main import create_app
+
+    origin = "https://localhost:8000"
+    with TestClient(
+        create_app(Settings(public_origin=origin)),
+        base_url=origin,
+        headers={"origin": origin},
+    ) as api:
+        yield api

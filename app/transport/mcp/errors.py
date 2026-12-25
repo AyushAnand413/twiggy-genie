@@ -1,7 +1,5 @@
 from mcp import McpError, types
-from pydantic import ValidationError
-
-from app.transport.contracts import MenuQuery
+from pydantic import BaseModel, ValidationError
 
 
 def unknown_tool() -> McpError:
@@ -22,14 +20,17 @@ def failure(code: str, guidance: str) -> types.CallToolResult:
     )
 
 
-def invalid_argument(exc: ValidationError) -> types.CallToolResult:
-    field = exc.errors(include_input=False)[0]["loc"][0]
-    if field not in MenuQuery.model_fields:
+def invalid_argument(
+    name: str, model: type[BaseModel], exc: ValidationError
+) -> types.CallToolResult:
+    location = exc.errors(include_input=False)[0]["loc"]
+    field = location[0] if location else None
+    if field not in model.model_fields:
         return failure(
             "INVALID_ARGUMENT",
-            "Remove unexpected fields. Use the get_menu input schema.",
+            f"Check the {name} input schema and filter ranges. Remove unexpected fields.",
         )
-    hint = MenuQuery.model_fields[field].description
+    hint = model.model_fields[field].description
     return failure("INVALID_ARGUMENT", f"Check {field}. {hint}")
 
 

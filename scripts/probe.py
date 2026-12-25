@@ -135,6 +135,46 @@ async def probe(base_url: str, *, check_stream: bool = False) -> int:
                 {"restaurant_id": 1},
             ):
                 assert (await client.call_tool("get_menu", params | change)).isError
+            search = next(t for t in listing.tools if t.name == "search_restaurants")
+            assert search.outputSchema and not search.inputSchema.get("required")
+            request = {"min_spice": 4, "max_price": 299, "max_eta_minutes": 30}
+            matches = await client.call_tool("search_restaurants", request)
+            rest_matches = await http.get(base_url + "/api/restaurants", params=request)
+            rest_matches.raise_for_status()
+            assert (
+                not matches.isError and matches.structuredContent == rest_matches.json()
+            )
+            assert matches.structuredContent["choices"][0]["dish_id"] == "D2114"
+            page_request = request | {"page_size": 3}
+            first = await client.call_tool("search_restaurants", page_request)
+            assert not first.isError and first.structuredContent["total_matches"] == 4
+            cursor = first.structuredContent["next_cursor"]
+            assert cursor
+            second = await client.call_tool(
+                "search_restaurants", page_request | {"cursor": cursor}
+            )
+            assert not second.isError and second.structuredContent["matches"] == [
+                {"restaurant_id": "R073", "dish_id": "D1815"}
+            ]
+            assert second.structuredContent["next_cursor"] is None
+            branch_query = {"restaurant_name": "Dosa Junction"}
+            branches = await client.call_tool("search_restaurants", branch_query)
+            response = await http.get(
+                base_url + "/api/restaurants", params=branch_query
+            )
+            response.raise_for_status()
+            assert (
+                not branches.isError and branches.structuredContent == response.json()
+            )
+            data = branches.structuredContent
+            assert data["status"] == "NEEDS_CLARIFICATION" and not data["matches"]
+            ids = [r["restaurant_id"] for r in data["restaurants"]]
+            assert ids == ["R007", "R097"]
+            selected = await client.call_tool("get_menu", {"restaurant_id": ids[1]})
+            assert (
+                not selected.isError
+                and selected.structuredContent["restaurant_id"] == ids[1]
+            )
             return len(rows)
 
 

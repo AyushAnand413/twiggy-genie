@@ -2,7 +2,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.catalog.models import Dish
-from app.commerce.policy import menu_conflicts
+from app.commerce.policy import FoodRules
 from app.core.security import Principal
 from app.transport.contracts import MenuDish, MenuQuery, MenuResult
 
@@ -22,7 +22,9 @@ def get_menu(db: Session, actor: Principal, query: MenuQuery) -> MenuResult:
     ).one_or_none()
     if not header:
         raise MenuNotFound
-    excluded = set(header.allergens).union(query.exclusions)
+    rules = FoodRules(header.diet, frozenset(header.allergens), header.budget).narrow(
+        exclusions=query.exclusions
+    )
     rows = db.execute(
         text("""
         SELECT * FROM dishes WHERE restaurant_id=:id ORDER BY id
@@ -38,8 +40,8 @@ def get_menu(db: Session, actor: Principal, query: MenuQuery) -> MenuResult:
             continue
         if query.min_spice is not None and dish.spice_level < query.min_spice:
             continue
-        reasons = menu_conflicts(
-            dish, header.diet, excluded, header.budget, header.is_open, header.same_city
+        reasons = rules.conflicts(
+            dish, is_open=header.is_open, same_city=header.same_city
         )
         dishes.append(MenuDish(**row, eligible=not reasons, reasons=reasons))
     return MenuResult(
