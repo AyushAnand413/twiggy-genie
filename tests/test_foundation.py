@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from wire import rpc
 
 
 def test_health_survives_database_outage(monkeypatch):
@@ -59,28 +60,14 @@ def test_repeated_seed_preserves_source_ids(seeded):
         ).scalars().all() == [f"D{i:04}" for i in range(1, 26)]
 
 
-def test_ready_with_database(database):
+def test_ready_with_database(seeded):
     from app.main import create_app
 
     with TestClient(create_app()) as client:
         assert client.get("/ready").json() == {"status": "ready"}
 
 
-ORIGIN = "https://localhost:8000"
 PROFILE = {"diet": "veg", "city": "Bengaluru", "allergens": ["peanut"]}
-
-
-@pytest.fixture
-def client(seeded):
-    from app.core.settings import Settings
-    from app.main import create_app
-
-    with TestClient(
-        create_app(Settings(public_origin=ORIGIN)),
-        base_url=ORIGIN,
-        headers={"origin": ORIGIN},
-    ) as api:
-        yield api
 
 
 def test_signup_profile_revocation_and_logout(client, seeded):
@@ -103,11 +90,19 @@ def test_signup_profile_revocation_and_logout(client, seeded):
     assert initial["address"] == profile["address"]
     assert client.patch("/api/profile", json={"diet": "jain"}).status_code == 403
     csrf = {"X-CSRF-Token": response.json()["csrf_token"]}
-    update = client.patch("/api/profile", json={"diet": "jain"}, headers=csrf)
+    update = client.patch(
+        "/api/profile",
+        json={"diet": "jain", "revision": initial["revision"]},
+        headers=csrf,
+    )
     assert update.json()["revision"] == initial["revision"] + 1
     assert update.json()["diet"] == "jain"
     assert (
-        client.patch("/api/profile", json={"city": "Pune"}, headers=csrf).status_code
+        client.patch(
+            "/api/profile",
+            json={"city": "Pune", "revision": update.json()["revision"]},
+            headers=csrf,
+        ).status_code
         == 422
     )
     issued = client.post("/api/me/tokens", headers=csrf).json()
@@ -248,7 +243,9 @@ def test_live_streamable_http_mcp(seeded):
             sock.bind(("127.0.0.1", 0))
             url = f"http://127.0.0.1:{sock.getsockname()[1]}"
             app = create_app(Settings(public_origin=url))
-            server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none"))
+            server = uvicorn.Server(
+                uvicorn.Config(app, log_level="error", ws="none", access_log=False)
+            )
             task = asyncio.create_task(server.serve(sockets=[sock]))
             try:
                 async with asyncio.timeout(30):
@@ -310,7 +307,9 @@ def test_address_edit_requires_a_complete_delivery_point(client):
     before = client.get("/api/profile").json()
     assert (
         client.patch(
-            "/api/profile", headers=headers, json={"address": "New"}
+            "/api/profile",
+            headers=headers,
+            json={"address": "New", "revision": before["revision"]},
         ).status_code
         == 422
     )
@@ -345,6 +344,7 @@ def test_address_rejects_nul_on_signup_and_edit(client):
             headers=csrf,
             json={
                 "address": "N\0",
+                "revision": 1,
                 "lat": 12.9,
                 "lng": 77.6,
             },
@@ -373,28 +373,6 @@ def menu_access(client):
         "token"
     ]
     return {"Authorization": f"Bearer {token}"}
-
-
-def rpc(client, headers, method, params):
-    """Inspect the wire response, including protocol errors and text-only content."""
-    response = client.post(
-        "/mcp",
-        headers=headers
-        | {
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": "2025-11-25",
-        },
-        json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params},
-        follow_redirects=False,
-    )
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
-    messages = [
-        json.loads(line[5:])
-        for line in response.text.splitlines()
-        if line.startswith("data:") and line[5:].strip()
-    ]
-    return next(message for message in messages if message.get("id") == 7)
 
 
 def menu_call(client, headers, **arguments):

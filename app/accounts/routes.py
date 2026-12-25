@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.accounts import service
-from app.accounts.schemas import EvalProfile, Login, Signup, TokenResponse
+from app.accounts.schemas import EvalProfile, Login, ProfileEdit, Signup, TokenResponse
 from app.core.database import DB
 from app.core.security import COOKIE, LIFETIMES, Principal, browser_user, csrf, throttle
 
@@ -64,9 +64,11 @@ def get_profile(request: Request, actor: Browser, db: DB):
 
 
 @router.patch("/profile")
-def edit_profile(changes: dict, actor: Browser, db: DB):
+def edit_profile(changes: ProfileEdit, actor: Browser, db: DB):
     try:
         return service.edit_profile(changes, actor, db)
+    except service.StaleProfile:
+        raise HTTPException(409, "Profile changed. Refresh before saving.") from None
     except service.InvalidProfile as exc:
         raise HTTPException(422, str(exc)) from None
 

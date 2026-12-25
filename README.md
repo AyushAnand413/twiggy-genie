@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-A food-ordering simulator built with FastAPI and PostgreSQL. This first release supports customer accounts, isolated evaluator identities and one read-only MCP tool, `get_menu`. Search, cart edits, purchases, chat and scored evaluations are future work. No model key is needed.
+A food-ordering simulator built with FastAPI and PostgreSQL. It supports customer accounts, isolated evaluator identities and two read-only MCP tools, `search_restaurants` and `get_menu`. Cart edits, purchases, chat and scored evaluations are future work. No model key is needed.
 
 ## Run locally
 
@@ -21,10 +21,12 @@ Set `DATABASE_URL` in the environment or in a private `.env` file using the form
 $env:PUBLIC_ORIGIN = "http://127.0.0.1:8000"
 python -m alembic upgrade head
 python -m app.catalog.seed data
-python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:create_app --factory --no-access-log --host 127.0.0.1 --port 8000
 ```
 
-The seed command imports only the two supplied catalogue JSON files. Run it again to update the same IDs. Each run should report 120 restaurants and 3,000 dishes. `GET /health` checks that the process is running. `GET /ready` also checks database connectivity. Use the menu probe below to verify migrations and catalogue contents.
+For profile edits, send the `revision` from `GET /api/profile` alongside changed fields in `PATCH /api/profile` with the session CSRF header. A missing revision returns 422. After a 409, reload and review the new profile before saving changes.
+
+The seed command imports only the two supplied catalogue JSON files. Run it again to update the same IDs. Each run should report 120 restaurants and 3,000 dishes. `GET /health` checks that the process is running. `GET /ready` requires the current migration and at least one dish joined to a restaurant. Serving connections allow one second for locks and five seconds per statement. Signup and login share two password slots per process. Temporary saturation returns HTTP 503 with `Retry-After`. Use the client probe below to verify migrations and catalogue contents.
 
 ## Connect a client
 
@@ -39,9 +41,55 @@ Invoke-RestMethod -Uri "$base/api/restaurants/R001/menu" -Headers $headers
 python -m scripts.probe $base
 ```
 
-For a manual test, launch `npx @modelcontextprotocol/inspector`, select Streamable HTTP, enter the exact URL ending in `/mcp` and configure the Authorization header with the bearer value. Use the Inspector proxy so the server receives a server-to-server request. List tools and call `get_menu` with `{"restaurant_id":"R001"}`. Expect 25 dishes, D0001 through D0025. Keep tokens out of logs and screenshots. The first implementation exposes only the menu tool.
+For a manual test, launch `npx @modelcontextprotocol/inspector`, select Streamable HTTP, enter the exact URL ending in `/mcp` and configure the Authorization header with the bearer value. Use the Inspector proxy so the server receives a server-to-server request. List tools and call `get_menu` with `{"restaurant_id":"R001"}`. Expect 25 dishes, D0001 through D0025. Keep tokens out of logs and screenshots.
 
 The Python probe uses the official SDK. It creates its own test identity, checks missing credentials, invalid origins, the handshake, tool schemas, two progress messages, invalid arguments and agreement with REST. The CLI also checks that progress messages arrive in distinct network reads. A coalesced read is inconclusive and needs a proxy check.
+
+### Search for a meal
+
+For the Bengaluru profile above, call `search_restaurants` with the following arguments. The customer wants a spicy vegetarian dish under INR 300 within 30 minutes. The profile already excludes peanuts.
+
+```json
+{"min_spice":4,"max_price":299,"max_eta_minutes":30}
+```
+
+The equivalent REST call uses the same bearer.
+
+```powershell
+Invoke-RestMethod -Uri "$base/api/restaurants?min_spice=4&max_price=299&max_eta_minutes=30" -Headers $headers
+```
+
+Expect D2114, D2421, D0618 and D1815 in that order. The first choice is a Mysore Masala Dosa at Sweet Corner 85 for INR 272 with an estimated 20-minute delivery. `matches` holds this page of qualifying restaurant and dish ID pairs. `choices` gives details for up to three, preferring distinct dish families. Use the returned restaurant ID with `get_menu` to inspect any other variant.
+
+Search returns up to 20 dishes by default. Set `page_size` from 1 to 50. For example, add `"page_size":3` to the example above. The first page reports `total_matches=4`. Repeat the same filters and page size with the returned `next_cursor` as `cursor` to see D1815. Stop on a null cursor. For ambiguous names, check `total_restaurants` and follow the same steps for up to five branches per page. If the profile, filters or ranked results change, restart without a cursor on `STALE_CURSOR` (REST 409).
+
+- Use `query` for dish words or a full restaurant name and `cuisine` for a restaurant cuisine. `min_rating` filters restaurant ratings. Exact names take precedence over aliases. A specific variant such as “Masala Dosa (Regular)” excludes “Mysore Masala Dosa (Regular)”. Within a name tier, `sort` can be `fastest`, `highest_rated` (dish rating), `cheapest` or `default`. Break ties by shortest ETA, highest dish rating, lowest total and dish ID.
+- `min_spice` and `max_spice` cover levels 0 to 5. `max_eta_minutes` and `max_price` are inclusive. Use 300 for up to INR 300. The price limit applies to the full requested `quantity`, which defaults to one and accepts 1 through 99. No fees or finite stock counts are simulated in search.
+- `veg_only` and `exclusions` can narrow saved preferences. Repeat the REST parameter for multiple exclusions. Only listed allergens can be checked. Missing labels cannot establish real-world allergy safety.
+- With `quantity` set to 2, none of the four dishes fit the budget. The response separates `reasons` and optional `alternatives` from exact matches. An alternative proposes one change to heat or minimum rating and requires consent. For example, two milder Pav Bhajis (D2724) cost INR 184 and take about 28 minutes. A search never edits the cart.
+
+Delivery uses the saved coordinates. City-only accounts use simulated points from [cities.py](app/catalog/cities.py). Haversine distance assumes a 6,371 km Earth radius. Round travel time up to whole minutes at 20 km/h and add the longest preparation time once for a single kitchen.
+
+### Find a restaurant by name
+
+Use `restaurant_name` for the outlet and optionally `query` for the dish. Existing searches without `restaurant_name` still accept a complete restaurant name in `query`.
+
+| Example arguments for `search_restaurants` in Bengaluru | Expected behaviour |
+| --- | --- |
+| `{"restaurant_name":"Dosa Junction"}` | Ask which outlet the customer means. R007 and R097 have different menus. |
+| `{"restaurant_name":"Dosa Juncton 97"}` | Ask whether the customer meant Dosa Junction 97. |
+| `{"restaurant_name":"Dosa Junction 97","query":"paneer"}` | Return eligible paneer dishes at R097 only. |
+| `{"restaurant_name":"Spice House 7"}` | Return `NO_MATCH`. A branch number alone cannot identify a restaurant. |
+
+Try the same request through REST with the bearer created above.
+
+```powershell
+Invoke-RestMethod -Uri "$base/api/restaurants?restaurant_name=Dosa%20Junction" -Headers $headers
+```
+
+Search checks names in the account city before applying dish filters. Exact names take priority over partial names and spelling suggestions. A supplied branch number must match exactly. For ambiguous names, compare name relevance, unrounded distance, higher restaurant rating and finally ID. Display distance is rounded to 0.1 km.
+
+`NEEDS_CLARIFICATION` is a successful read. Show the question in `explanation` and the options in `restaurants`. Keep the displayed IDs in order. If the user selects the second option above, call `get_menu` with `{"restaurant_id":"R097"}` and recheck availability. The server returns no dish suggestions while the outlet is uncertain. A closed outlet or missing dish never causes an automatic restaurant switch.
 
 ### Menu filters
 
@@ -59,9 +107,9 @@ Use `structuredContent` for application logic. For text-only clients the first c
 | --- | --- |
 | `app/core/` | Settings, database sessions, credential checks, CSRF and rate limits |
 | `app/accounts/` | HTTP routes and cookies in `routes.py`, validation in `schemas.py`, account transactions in `service.py` |
-| `app/catalog/` | Source models, seeding, city fallback coordinates and the shared menu query |
-| `app/commerce/policy.py` | Eligibility checks for a single portion |
-| `app/transport/` | Shared menu contracts and the REST adapter |
+| `app/catalog/` | Source models, seeding, delivery estimates, city fallback coordinates, search and menu queries |
+| `app/commerce/policy.py` | Shared dietary restrictions, exclusions, quantity and budget checks |
+| `app/transport/` | Shared search and menu contracts and the REST adapter |
 | `app/transport/mcp/` | Streamable HTTP and bearer authentication in `server.py`, tool registration and progress in `tools.py`, client errors in `errors.py` |
 
 To trace a menu request, follow `rest.py` or `mcp/tools.py` into `catalog/menu.py`. Both pass the authenticated account to `get_menu`, which loads the saved profile and checks each dish against the same policy.
@@ -72,15 +120,16 @@ Export `TEST_DATABASE_URL` in your shell. The database name must end in `_test`.
 
 ```powershell
 python -m pytest tests/test_foundation.py -q
+python -m pytest tests/test_matching_cart.py -q -k "policy or search or eta"
 python -m pytest -q
 ```
 
 ## Deployment checks
 
-Run migrations and seed explicitly against the deployment database before serving requests. Set `PUBLIC_ORIGIN` to the public HTTPS origin. Start Uvicorn with `python -m uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000`, substituting the host's assigned port. Preserve Host and Authorization, forward only trusted proxy headers and disable response buffering on `/mcp`. Use a managed PostgreSQL connection with TLS.
+Run migrations and seed explicitly against the deployment database before serving requests. Set `PUBLIC_ORIGIN` to the public HTTPS origin. Start Uvicorn with `python -m uvicorn app.main:create_app --factory --no-access-log --host 0.0.0.0 --port 8000`, substituting the host's assigned port. Disable query strings and credentials in proxy logs. Preserve Host and Authorization, forward only trusted proxy headers and disable response buffering on `/mcp`. Use a managed PostgreSQL connection with TLS.
 
 Repeat the probe against the public base URL from another network after the host has been idle. Verify the first request, browser sign-in over HTTPS and Inspector separately. No live deployment or measured evaluation score is claimed here.
 
 ## Request flow
 
-FastAPI serves REST and the authenticated MCP endpoint. Both call the same menu function. The server resolves the account from its credentials, loads the profile from PostgreSQL and checks each dish against the saved diet, exclusions, budget, restaurant availability and city. A menu lookup never changes a cart or places an order.
+FastAPI serves REST and the authenticated MCP endpoint. Both call the same search and menu functions. The server resolves the account from its credentials, loads the profile from PostgreSQL and checks each dish against the saved diet, exclusions, budget, restaurant availability and city. A menu lookup never changes a cart or places an order.

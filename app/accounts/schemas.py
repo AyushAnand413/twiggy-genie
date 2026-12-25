@@ -30,6 +30,11 @@ class Profile(EvalProfile):
         return value
 
 
+class ProfileEdit(Input):
+    model_config = ConfigDict(extra="allow")
+    revision: int = Field(ge=1, description="Revision read from GET /api/profile.")
+
+
 class Login(Input):
     login: str = Field(pattern=r"^[a-zA-Z0-9_.@+-]{3,128}$")
     password: SecretStr = Field(min_length=10, max_length=256)

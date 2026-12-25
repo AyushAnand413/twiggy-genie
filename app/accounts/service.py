@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from threading import BoundedSemaphore
 from uuid import UUID, uuid4
 
 from argon2 import PasswordHasher
@@ -6,12 +8,38 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.accounts.schemas import EvalProfile, Login, Profile, Signup, TokenResponse
+from app.accounts.schemas import (
+    EvalProfile,
+    Login,
+    Profile,
+    ProfileEdit,
+    Signup,
+    TokenResponse,
+)
 from app.catalog.cities import POINTS
 from app.core.security import Principal, issue
 
 passwords = PasswordHasher()
 DUMMY = passwords.hash(str(uuid4()))
+
+
+# Each Argon2 call uses 64 MiB with the pinned defaults. Bound both signup
+# and verification per process without queueing database or worker threads.
+_password_slots = BoundedSemaphore(2)
+
+
+class PasswordBusy(Exception):
+    """No password slot available in this process."""
+
+
+@contextmanager
+def _password_slot():
+    if not _password_slots.acquire(blocking=False):
+        raise PasswordBusy
+    try:
+        yield
+    finally:
+        _password_slots.release()
 
 
 class LoginUnavailable(Exception):
@@ -20,6 +48,10 @@ class LoginUnavailable(Exception):
 
 class InvalidCredentials(Exception):
     """Authentication failed without disclosing whether the login exists."""
+
+
+class StaleProfile(Exception):
+    """Another editor saved a newer profile."""
 
 
 class InvalidProfile(Exception):
@@ -32,7 +64,10 @@ class TokenNotFound(Exception):
 
 def create_owner(db: Session, profile: EvalProfile, login: Login | None = None) -> UUID:
     uid = uuid4()
-    hashed = passwords.hash(login.password.get_secret_value()) if login else None
+    hashed = None
+    if login:
+        with _password_slot():
+            hashed = passwords.hash(login.password.get_secret_value())
     created = db.scalar(
         text("""
         INSERT INTO users (id,login,password_hash,kind) VALUES (:id,:login,:hash,:kind)
@@ -87,10 +122,13 @@ def login(db: Session, data: Login) -> str:
         text("SELECT id,password_hash FROM users WHERE login=:name"),
         {"name": data.login.lower()},
     ).first()
+    # This read-only transaction has no further work during Argon2.
+    db.rollback()
     try:
-        passwords.verify(
-            row.password_hash if row else DUMMY, data.password.get_secret_value()
-        )
+        with _password_slot():
+            passwords.verify(
+                row.password_hash if row else DUMMY, data.password.get_secret_value()
+            )
     except VerifyMismatchError:
         raise InvalidCredentials from None
     if row is None:
@@ -120,12 +158,14 @@ def profile_row(db: Session, uid: UUID):
     )
 
 
-def edit_profile(changes: dict, actor: Principal, db: Session):
+def edit_profile(edit: ProfileEdit, actor: Principal, db: Session):
     db.execute(
         text("SELECT id FROM users WHERE id=:uid FOR UPDATE"), {"uid": actor.user_id}
     )
     prior = profile_row(db, actor.user_id)
-    prior.pop("revision")
+    if prior.pop("revision") != edit.revision:
+        raise StaleProfile
+    changes = edit.model_dump(exclude={"revision"})
     point = {"address", "lat", "lng"}
     relocated = any(
         changes.get(key, prior[key]) != prior[key] for key in point | {"city"}
