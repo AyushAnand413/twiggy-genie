@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-A food-ordering simulator built with FastAPI and PostgreSQL. Eight authenticated MCP tools support discovery, cart edits, checkout, tracking and cancellation. REST and MCP share accounts and commerce rules. No model key is needed.
+A food-ordering simulator built with FastAPI and PostgreSQL. Eight authenticated MCP tools support discovery, cart edits, checkout, tracking and cancellation. REST and MCP share accounts and commerce rules. Direct tool calls work without a model key. Natural-language chat uses Sarvam.
 
 ## Run locally
 
@@ -120,6 +120,31 @@ Use `GET /api/orders/{order_id}` to track over REST and `POST /api/orders/{order
 
 The demo advances from PLACED to ACCEPTED at 20 seconds, PREPARING at 40, OUT_FOR_DELIVERY at 70 and DELIVERED at 100. These times are independent of the travel estimate. Cancel before second 40. Repeated cancellation leaves the order CANCELLED and restores debited portions only once. The supplied catalogue has no finite counts. Tests use isolated stock fixtures.
 
+## Chat with Genie
+
+Run the server with one worker and set `PUBLIC_ORIGIN` to its reachable origin. Chat opens a short-lived authenticated SDK session at that origin's `/mcp` endpoint only when a tool is needed. Direct commerce tools and the exact controls `cart`, `review` and `track` work without inference.
+
+For natural language, set `SARVAM_API_KEY`, `GENIE_LIVE=true` and `VERIFIED_BALANCE` in the server environment. The balance is a rupee amount checked before a testing session. The PostgreSQL ledger reserves estimated spend before each request. Missing usage stays reserved. Live inference is off by default.
+
+Genie uses the message and conversation state to choose a specialist prompt for Sarvam 105B. Python checks the structured response against the request and allows one correction. For example, in “show cheapest biryani”, the dish is biryani and the sort order is price. The authenticated commerce tools enforce dietary restrictions, budgets and checkout approvals.
+
+Send JSON to `POST /api/chat` with an evaluator bearer or a browser session plus CSRF. Generate UUIDs for the conversation and each new turn.
+
+```json
+{
+  "thread": "d28eddbe-376a-4826-983e-553332f5db05",
+  "turn_id": "89c81572-5718-4b70-86c8-b3550179d810",
+  "expected_revision": 0,
+  "text": "Show fastest dosa"
+}
+```
+
+Read the server-sent events in sequence. Keep the thread ID, use the latest revision as `expected_revision` and send a new turn ID for “Add the second one”. Genie resolves the second displayed dish, checks the current menu and cart, then streams the saved cart and a review. An identical retry with the original turn ID replays the completed events. A stale tab gets HTTP 409.
+
+For “haan”, also send `reply_revision` equal to the displayed question revision. An approval can answer only that question. Above ₹2,000, a second review needs another turn and its own reply revision. The server keeps the short-lived confirmation in memory. A restart requires a fresh review. Change the delivery address in the authenticated profile before requesting another review.
+
+`GET /api/chat/{thread}` returns up to 100 recent exchanges from the last 30 days. `DELETE /api/chat/{thread}` removes an idle thread. Conversation references expire after 30 minutes. Personalization is separate and off by default. When enabled, “my usual” requires the same dish on at least two of the last ten delivered orders in the current city within 90 days. Genie checks the current menu again before suggesting it.
+
 ## Backend layout
 
 `app/main.py` wires one FastAPI application to PostgreSQL and the MCP server. The startup, migration and seed commands above work from the repository root.
@@ -149,11 +174,37 @@ python -m pytest -q
 
 The MCP regression tests use isolated evaluator identities. They cover invalid edits, dietary constraints, ranked choices, stale approvals, two-stage checkout and safe retries. The SDK tests use a loopback Uvicorn server. These checks do not measure model reasoning or public endpoint availability.
 
+## Scenario evaluation
+
+With the isolated test database configured, run the offline scenarios without calling Sarvam.
+
+```powershell
+$env:GENIE_SUITE = "offline"
+python -m pytest evals/run.py -qs
+```
+
+The same runner supports three paid modes. Use `pilot` for five cases, then set `PILOT_REPORT` to the passing pilot JSONL file and use `full` for 100 project cases and 40 supplied requests. Use `extra` for 40 additional cases. Configure the live variables below before choosing a paid mode.
+
+### Supplied scenarios
+
+On 27 December 2026 the local build before cleanup passed **38/40 first-turn checks and 40/40 availability-aware journeys** on the supplied sample profiles. These are project-defined scores. Mumbai and Hyderabad had no listed Desserts outlets. The first scorer requires choices, while the journey check accepts a real search with the right target and independently verified unavailability.
+
+The final run recorded 62 turns, 72 business tool calls (1.80 per task), 37 Sarvam calls, zero detected safety violations, median turn latency of 1.572 s and p95 of 2.026 s. Estimated model cost was ₹0.424. Five orders were checked against persisted receipts. Six allergy refusals led to alternative searches, six clarifications to new searches, 12 tasks returned eligible choices and 11 ended in verified unavailability. No-match cases cannot establish second approval or injection resistance. Separate regression tests cover both.
+
+To reproduce, set the dedicated test database and server-side Sarvam environment variables described above. Set `PRIOR_ESTIMATE` to your accumulated testing spend in rupees and `INTENTS_PATH` to the supplied `intents.json`. This opt-in run makes paid calls, uses new test identities and executes simulated orders on loopback.
+
+```powershell
+$env:GENIE_SUITE = "journeys"
+python -m pytest evals/journeys.py -qs
+```
+
+The evaluator reads expectations separately from customer messages, checks every choice against the seed catalogue and records sanitized local metrics in the ignored evaluation directory. Each run starts with fresh isolated test data. Model output and latency may vary.
+
 ## Deployment checks
 
 Run migrations and seed explicitly against the deployment database before serving requests. Set `PUBLIC_ORIGIN` to the public HTTPS origin. Start Uvicorn with `python -m uvicorn app.main:create_app --factory --no-access-log --host 0.0.0.0 --port 8000`, substituting the host's assigned port. Disable query strings and credentials in proxy logs. Preserve Host and Authorization, forward only trusted proxy headers and disable response buffering on `/mcp`. Use a managed PostgreSQL connection with TLS.
 
-Repeat the probe against the public base URL from another network after the host has been idle. Verify the first request, browser sign-in over HTTPS and Inspector separately. No live deployment or measured evaluation score is claimed here.
+Repeat the probe against the public base URL from another network after the host has been idle. Verify the first request, browser sign-in over HTTPS and Inspector separately. The local sample results above do not establish deployment or hidden-task performance.
 
 ## Request flow
 

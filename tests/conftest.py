@@ -106,7 +106,8 @@ def live_server(seeded):
                             await task
                             pytest.fail("Server did not start")
                         await asyncio.sleep(0.02)
-                    yield url
+                # Bound startup only. Each chat turn has its own deadline.
+                yield url
             finally:
                 server.should_exit = True
                 await task
