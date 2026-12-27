@@ -260,6 +260,10 @@ def test_public_shell_and_lazy_voice(client):
     assert "whisper" not in (root / "index.html").read_text(encoding="utf8").lower()
     for name in ("voice.js", "transcribe.js"):
         assert client.get("/static/" + name).status_code == 200
+    # Static module imports inherit the document's self-only script policy.
+    worker = client.get("/static/transcribe.js").text
+    assert 'await import("https://cdn.jsdelivr.net/' in worker
+    assert not any(line.startswith("import ") for line in worker.splitlines())
 
 
 def test_api_without_public_bundle(seeded, monkeypatch, tmp_path):

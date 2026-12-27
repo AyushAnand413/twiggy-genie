@@ -1,11 +1,11 @@
-import { env, pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js";
-
-env.allowLocalModels = false;
-env.backends.onnx.wasm.numThreads = 1;
+// Load inside the running worker so the page can keep its self-only script policy.
 let model;
 
 self.onmessage = async ({data}) => {
   try {
+    const { env, pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js");
+    env.allowLocalModels = false;
+    env.backends.onnx.wasm.numThreads = 1;
     model ??= await pipeline("automatic-speech-recognition", "onnx-community/whisper-tiny.en", {
       device: "wasm", dtype: "q8",
       progress_callback: event => {
