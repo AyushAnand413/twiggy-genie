@@ -32,6 +32,7 @@ class State:
     pending: str = ""
     context: dict = field(default_factory=dict)
     replay: list | None = None
+    approval: dict | None = None
 
 
 class Conflict(Exception):
@@ -119,7 +120,13 @@ def check(engine, actor, t):
 def finish(engine, actor, t, state, events):
     p = params(actor, t) | {
         "events": json.dumps(events),
-        "state": json.dumps({"pending": state.pending, "context": state.context}),
+        "state": json.dumps(
+            {
+                "pending": state.pending,
+                "context": state.context,
+                "approval": state.approval,
+            }
+        ),
     }
     with engine.begin() as db:
         if not db.execute(

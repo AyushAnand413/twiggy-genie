@@ -16,6 +16,7 @@ from app.catalog.cities import POINTS
 from app.catalog.search import catalogue
 from app.commerce.orders import recent_stages
 from app.core.security import COOKIE, browser_user, throttle
+from app.genie.approvals import available
 from app.genie.history import order_ids
 from app.genie.mcp_client import ToolError, connect
 from app.transport.contracts import Choice
@@ -99,9 +100,7 @@ def version(request: Request, thread: UUID | None = None, revision: int = 0):
 
         data["stages"] = recent_stages(db, actor)
         if thread:
-            data["approval_available"] = request.app.state.vault.available(
-                actor.user_id, thread, revision
-            )
+            data["approval_available"] = available(db, actor.user_id, thread, revision)
         return data
 
 
@@ -137,7 +136,9 @@ async def snapshot(request: Request):
     origin = str(app.settings.public_origin).rstrip("/")
     ids = await run_in_threadpool(order_ids, app.engine, actor)
     try:
-        async with connect(app.engine, actor, None, origin, lambda *_: None) as call:
+        async with connect(
+            app.engine, actor, None, origin, lambda *_: None, app=app.internal_mcp
+        ) as call:
             cart = await call("view_cart")
             orders = [await call("track_order", order_id=str(key)) for key in ids]
     except (ToolError, TimeoutError, ExceptionGroup):

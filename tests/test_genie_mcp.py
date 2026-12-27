@@ -149,3 +149,22 @@ def test_uncertain_write_reuses_key(monkeypatch, seeded, live_server):
 
     asyncio.run(run())
     assert len(keys) == 2 and keys[0] == keys[1]
+
+
+def test_internal_sdk_uses_authenticated_endpoint(seeded):
+    from app.genie.mcp_client import connect
+    from app.main import create_app
+
+    with Session(seeded) as db:
+        actor = authenticate(db, buyer(seeded)["Authorization"].split()[1])
+
+    async def run():
+        app = create_app()
+        origin = str(app.state.settings.public_origin).rstrip("/")
+        async with (
+            app.router.lifespan_context(app),
+            connect(seeded, actor, None, origin, lambda *_: None, app=app) as call,
+        ):
+            assert not (await call("view_cart")).lines
+
+    asyncio.run(run())

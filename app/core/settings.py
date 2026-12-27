@@ -9,6 +9,7 @@ class Settings(BaseSettings):
 
     database_url: SecretStr
     sarvam_api_key: SecretStr | None = None
+    internal_mcp: bool = False
     genie_live: bool = False
     verified_balance: float | None = None
     public_origin: AnyHttpUrl = AnyHttpUrl("https://localhost:8000")

@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.security import COOKIE, authenticate, bearer, browser_user, throttle
 from app.genie import timing
+from app.genie.approvals import TurnVault
 from app.genie.display import enrich
 from app.genie.mcp_client import ToolError, lazy_connect
 from app.genie.provider import Unavailable
@@ -113,11 +114,20 @@ async def stream(app, actor, t, state):
             try:
                 async with (
                     asyncio.timeout(timing.TURN_SECONDS),
-                    lazy_connect(app.engine, actor, t, origin, emit) as call,
+                    lazy_connect(
+                        app.engine, actor, t, origin, emit, app=app.internal_mcp
+                    ) as call,
                 ):
                     try:
                         reply = await run(
-                            app.engine, actor, t, state, call, attempts, app.vault, emit
+                            app.engine,
+                            actor,
+                            t,
+                            state,
+                            call,
+                            attempts,
+                            TurnVault(app.engine, state),
+                            emit,
                         )
                     except ToolError as exc:
                         state.pending = ""

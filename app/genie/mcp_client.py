@@ -128,7 +128,7 @@ def _decode(name, response):
 
 
 @asynccontextmanager
-async def lazy_connect(engine, actor, t, origin, emit):
+async def lazy_connect(engine, actor, t, origin, emit, *, app=None):
     async with AsyncExitStack() as stack:
         session = None
 
@@ -136,7 +136,7 @@ async def lazy_connect(engine, actor, t, origin, emit):
             nonlocal session
             if session is None:
                 session = await stack.enter_async_context(
-                    connect(engine, actor, t, origin, emit)
+                    connect(engine, actor, t, origin, emit, app=app)
                 )
             return await session(name, **kwargs)
 
@@ -144,7 +144,7 @@ async def lazy_connect(engine, actor, t, origin, emit):
 
 
 @asynccontextmanager
-async def connect(engine, actor, t, origin, emit):
+async def connect(engine, actor, t, origin, emit, *, app=None):
     token = "genie." + token_urlsafe(32)
     # Windows may try IPv6 first while the development server binds only IPv4.
     url = httpx.URL(origin)
@@ -157,6 +157,7 @@ async def connect(engine, actor, t, origin, emit):
     try:
         async with (
             httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app) if app is not None else None,
                 headers=headers,
                 trust_env=False,
                 follow_redirects=False,

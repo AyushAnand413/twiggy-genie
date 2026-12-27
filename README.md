@@ -120,6 +120,12 @@ Use `GET /api/orders/{order_id}` to track over REST and `POST /api/orders/{order
 
 The demo advances from PLACED to ACCEPTED at 20 seconds, PREPARING at 40, OUT_FOR_DELIVERY at 70 and DELIVERED at 100. These times are independent of the travel estimate. Cancel before second 40. Repeated cancellation leaves the order CANCELLED and restores debited portions only once. The supplied catalogue has no finite counts. Tests use isolated stock fixtures.
 
+## Storefront and voice
+
+Open the site root to browse restaurants and menus. Guest mode starts a vegetarian Bengaluru profile on first interaction. You can change the city, budget, diet and exclusions from the location control. The menu and floating Genie assistant share one cart. All purchases are simulated.
+
+In supported browsers the microphone fills the composer for review before you send. The browser may use a remote speech service. The speaker button reads replies aloud. Both are optional. The site receives delivery-stage notifications on the authenticated SSE stream and falls back to refreshing snapshots when disconnected.
+
 ## Chat with Genie
 
 Run the server with one worker and set `PUBLIC_ORIGIN` to its reachable origin. Chat opens a short-lived authenticated SDK session at that origin's `/mcp` endpoint only when a tool is needed. Direct commerce tools and the exact controls `cart`, `review` and `track` work without inference.
@@ -139,9 +145,9 @@ Send JSON to `POST /api/chat` with an evaluator bearer or a browser session plus
 }
 ```
 
-Read the server-sent events in sequence. Keep the thread ID, use the latest revision as `expected_revision` and send a new turn ID for “Add the second one”. Genie resolves the second displayed dish, checks the current menu and cart, then streams the saved cart and a review. An identical retry with the original turn ID replays the completed events. A stale tab gets HTTP 409.
+Read the server-sent events in sequence. Display transient `text_delta` chunks as they arrive and replace the partial text with the authoritative `text` event. Only final actions and cards carry approval controls. Keep the thread ID, use the latest revision as `expected_revision` and send a new turn ID for “Add the second one”. Genie resolves the second displayed dish, checks the current menu and cart, then streams the saved cart and a review. An identical retry with the original turn ID replays the completed events. A stale tab gets HTTP 409.
 
-For “haan”, also send `reply_revision` equal to the displayed question revision. An approval can answer only that question. Above ₹2,000, a second review needs another turn and its own reply revision. The server keeps the short-lived confirmation in memory. A restart requires a fresh review. Change the delivery address in the authenticated profile before requesting another review.
+For “haan”, also send `reply_revision` equal to the displayed question revision. An approval can answer only that question. Above ₹2,000, a second review needs another turn and its own reply revision. The thread stores a digest and expiry. A new worker can reconstruct a still-active confirmation from the authenticated review and request record. Claiming the next turn consumes the pending state, and an expired or changed review requires a fresh preview. Change the delivery address in the authenticated profile before requesting another review.
 
 `GET /api/chat/{thread}` returns up to 100 recent exchanges from the last 30 days. `DELETE /api/chat/{thread}` removes an idle thread. Conversation references expire after 30 minutes. Personalization is separate and off by default. When enabled, “my usual” requires the same dish on at least two of the last ten delivered orders in the current city within 90 days. Genie checks the current menu again before suggesting it.
 
@@ -209,3 +215,10 @@ Repeat the probe against the public base URL from another network after the host
 ## Request flow
 
 FastAPI serves REST and the authenticated MCP endpoint. Both call the same search and menu functions. The server resolves the account from its credentials, loads the profile from PostgreSQL and checks each dish against the saved diet, exclusions, budget, restaurant availability and city. A menu lookup never changes a cart or places an order.
+
+
+### Vercel and Neon
+
+The FastAPI entry point is `index.py`. Deploy to a region near the database. Configure separate preview and production databases, each with its own TLS-enabled `DATABASE_URL`. Run Alembic and the catalogue seed with the direct URL before serving requests. Keep secrets in the deployment environment. Use the deployment-specific hostname for previews and the canonical HTTPS domain for production. The hosted client uses the official MCP SDK over an in-process HTTP transport to the authenticated `/mcp` route. External clients use that same endpoint over HTTPS.
+
+Validate `/ready`, a fresh evaluation token, authenticated tool discovery and the full order flow on the deployed domain. Check that an unauthenticated MCP request is rejected and verify the browser can reconnect to the live event stream.

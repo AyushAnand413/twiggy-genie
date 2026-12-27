@@ -17,7 +17,6 @@ from app.commerce.operations import Rejected
 from app.core.database import DB, make_engine
 from app.core.settings import Settings
 from app.genie import chat
-from app.genie.dialogue import Vault
 from app.transport import rest
 from app.transport.mcp.server import MCP
 from app.web import events
@@ -37,9 +36,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             engine.dispose()
 
     app = FastAPI(title="Twiggy Genie", lifespan=lifespan, redirect_slashes=False)
+    app.state.internal_mcp = app if config.internal_mcp else None
     app.state.engine = engine
     app.state.settings = config
-    app.state.vault = Vault()
     app.include_router(chat.router)
     app.include_router(events.router)
     app.mount("/static", StaticFiles(directory=events.STATIC), name="static")

@@ -62,10 +62,10 @@ def test_browser_checkout(client, live_server):
             check = f"/api/web/version?thread={thread}&revision=2"
             assert (await http.get(check)).json()["approval_available"]
             async with live_server() as restarted:
-                assert not (await http.get(restarted + check)).json()[
-                    "approval_available"
-                ]
-            assert (await turn(2, "yes"))[-2]["data"]["status"] == "PLACED"
+                assert (await http.get(restarted + check)).json()["approval_available"]
+                http.base_url = restarted
+                assert (await turn(2, "yes"))[-2]["data"]["status"] == "PLACED"
+                http.base_url = url
             assert (
                 await http.post(
                     "/api/chat",

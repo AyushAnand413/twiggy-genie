@@ -80,7 +80,7 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
     s = t.text.casefold().strip()
     action = next_action(state, s, t.reply_revision)
     key = (actor.user_id, t.thread, state.revision - 1, state.pending)
-    reference = vault.take(key)
+    reference = await run_in_threadpool(vault.take, key)
     state.pending = ""
     offered = ctx.pop("offered", None)
     replacement = ctx.pop("replace", None)
@@ -183,7 +183,7 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
 
     if action in {"approve", "high", "switch"}:
         if not reference:
-            return "That approval expired. Please request a fresh review."
+            return "STALE_REVIEW. That approval expired or the cart changed. Please request a fresh review."
         if action == "switch":
             return await edit(ctx.pop("switch") | {"proposal_id": reference})
         receipt = await call("place_order", confirmation_id=reference)
