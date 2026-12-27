@@ -110,12 +110,24 @@ flowchart TD
 
 The Model Context Protocol (MCP) lets assistants discover and use Twiggy’s eight tools. An external assistant sends a token with each request. Genie uses a temporary credential tied to the signed-in account. Both reach the same server. The server identifies the customer from the credential and checks that the customer owns the cart or order.
 
-| Customer goal | What the two tools do |
-| --- | --- |
-| Find food | Search for eligible dishes across restaurants or browse one restaurant’s menu. |
-| Manage a cart | Show the current cart or change its contents. Every edit must keep the whole order within the customer’s budget. |
-| Check out | Show the priced order for review or place it with a valid confirmation. |
-| Manage an order | Track delivery or cancel before preparation begins. |
+### The eight MCP tools
+
+Twiggy exposes eight tools over **Streamable HTTP** at `/mcp`. Each tool publishes its input and output schema so an assistant can discover what to send and what it will receive.
+
+| Tool | Key inputs | Result and safeguards |
+| --- | --- | --- |
+| `search_restaurants` | Optional dish, restaurant, cuisine, rating, diet, allergens, spice, budget and delivery time | Returns ranked restaurants and dishes with prices and delivery estimates. Exact matches meet all filters. Alternatives are labelled separately. |
+| `get_menu` | Restaurant ID and optional filters | Lists dishes, prices, preparation times and allergens. Explains why a dish may be unsuitable for this customer. |
+| `add_to_cart` | Dish ID. Defaults to adding one portion. Set, remove, replace and restaurant switch actions need the current cart version. | Adds, replaces or removes items and returns the updated cart. If the new basket breaks a food rule or exceeds the budget, the previous cart stays intact. |
+| `view_cart` | No arguments | Returns the customer’s current items, quantities, total, delivery estimate and cart version. |
+| `preview_order` | Optional cart version | Rechecks the basket and returns the total, destination and a confirmation ID valid for five minutes. No purchase occurs. |
+| `place_order` | Confirmation ID from the latest review | Returns a receipt after approval. Above ₹2,000 the first approval returns a second review. Expired, changed or previously used approvals cannot create another order. |
+| `track_order` | Order ID | Returns the current delivery stage and whether the customer can still cancel. Only the owner can see the order. |
+| `cancel_order` | Order ID | Cancels the customer’s order before preparation starts. A repeat request returns the cancelled state without restoring stock twice. |
+
+**Safe retries.** An assistant can attach a unique request ID to a write. If the connection drops, it can repeat the same request with that ID to recover the result. A different action, including the second approval, needs a new ID.
+
+**Verified on the deployed server.** The official Python MCP client discovered all eight tools and validated their schemas. Two test accounts completed separate checkouts. The server rejected an over-budget edit, an outdated confirmation, a duplicate purchase and attempts to track or cancel the other account’s order. [Try the eight calls in order](docs/client.md#connect-an-mcp-client).
 
 The server treats restaurant descriptions as untrusted text and leaves them out of the information supplied to the model. A restaurant cannot authorise a purchase by putting instructions in its description. An external assistant is responsible for asking its customer for consent. Twiggy checks the confirmation ID and the order it covers.
 
