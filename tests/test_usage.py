@@ -3,26 +3,26 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 
-def test_reservation(seeded):
+def test_usage_continues_above_twenty_rupees(seeded):
+    from sqlalchemy import text
+
     from app.genie.provider import Unavailable
     from app.genie.usage import reserve, settle
 
-    def attempt(n):
-        try:
-            return reserve(seeded, 30.1, 10000, 512)
-        except Unavailable:
-            return None
-
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        results = list(pool.map(attempt, range(3)))
-    assert not any(results)
-    key = reserve(seeded, 31, 10000, 512)
+    key = reserve(seeded, 2_000_000, 512)
     with pytest.raises(Unavailable):
         settle(seeded, key, {}, 1)
-    with pytest.raises(Unavailable):
-        reserve(seeded, 30.2, 10000, 512)
-    settle(seeded, key, {"prompt_tokens": 100, "completion_tokens": 25}, 20)
-    assert reserve(seeded, 30.2, 10000, 512)
+    settle(seeded, key, {"prompt_tokens": 2_000_000, "completion_tokens": 25}, 20)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        keys = list(pool.map(lambda _: reserve(seeded, 10000, 512), range(3)))
+    assert len(set(keys)) == 3
+    with seeded.connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT estimate FROM model_usage WHERE id=:id"), {"id": key}
+            )
+            > 20
+        )
 
 
 @pytest.mark.parametrize("status", [401, 402, 429])
@@ -44,7 +44,7 @@ def test_terminal_provider_errors(status, seeded, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", fake)
     attempts = provider(
         seeded,
-        Settings(genie_live=True, verified_balance=100, sarvam_api_key="fixture"),
+        Settings(genie_live=True, sarvam_api_key="fixture"),
     )
     with pytest.raises(Unavailable):
         asyncio.run(interpret("suggest rice", {}, attempts))
@@ -92,7 +92,7 @@ def test_invalid_usage_fails_closed(data, seeded, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", fake)
     attempts = provider(
         seeded,
-        Settings(genie_live=True, verified_balance=100, sarvam_api_key="fixture"),
+        Settings(genie_live=True, sarvam_api_key="fixture"),
     )
     with pytest.raises(Unavailable):
         asyncio.run(interpret("show rice", {}, attempts))
@@ -117,7 +117,7 @@ def test_slow_first_request_leaves_retry_time(seeded, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", fake)
     attempts = provider(
         seeded,
-        Settings(genie_live=True, verified_balance=100, sarvam_api_key="fixture"),
+        Settings(genie_live=True, sarvam_api_key="fixture"),
     )
     with pytest.raises(ValueError):
         asyncio.run(interpret("show rice", {}, attempts))
@@ -143,7 +143,7 @@ def test_duplicate_response_envelope_fails_closed(seeded, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", fake)
     attempts = provider(
         seeded,
-        Settings(genie_live=True, verified_balance=100, sarvam_api_key="fixture"),
+        Settings(genie_live=True, sarvam_api_key="fixture"),
     )
     with pytest.raises(Unavailable):
         asyncio.run(interpret("show idli", {}, attempts))
