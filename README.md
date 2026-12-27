@@ -2,7 +2,7 @@
 
 Find a meal, change your cart and track your order through Twiggy’s web chat or an assistant that supports the Model Context Protocol (MCP). Both use the same eight tools and check your diet, listed allergens and budget before checkout. All orders are simulated.
 
-[Try Twiggy](https://twiggy-genie-navy-five.vercel.app/) · [Try voice](#voice-input-and-spoken-replies) · [Connect an MCP client](#connect-an-mcp-client) · [View evaluation results](#evaluation-results)
+[Try Twiggy](https://twiggy-genie-navy-five.vercel.app/) · [Feature status](#feature-status) · [Test login and MCP](#connect-an-mcp-client) · [Local setup](#run-locally) · [Evaluation results](#evaluation-results) · [AI usage log](#ai-usage-log)
 
 ### Tech stack
 
@@ -35,6 +35,16 @@ Open **Ask Genie**, tap the **microphone** and allow microphone access in your b
 Choose **Listen** on any reply to hear a short version. The **speaker** in the chat header reads the latest reply and turns on automatic playback for future dictated messages. Typed messages stay silent unless you choose playback.
 
 Sarvam **Saaras v4** transcribes up to 15 seconds of English, Hindi or Hinglish audio. **Bulbul v4 Flash** reads the reply aloud. If transcription is slow, tap the microphone to cancel and type instead. If playback fails, Genie tries browser speech synthesis.
+
+## Feature status
+
+| Feature | Status | What to try |
+| --- | --- | --- |
+| Storefront and checkout | Live, simulated orders | Filter a menu, review the total, approve an order and track it. No payment or delivery takes place. |
+| Genie and cart sync | Live | Add a dish in chat and open the storefront cart. Both show the same quantity and price. |
+| External MCP clients | Live | Use a fresh test token to discover all eight tools. Direct calls work without a model key. |
+| [Voice](#voice-input-and-spoken-replies) and Hinglish | Available with limitations | Check the transcript before sending. Speech can be slow and mixed-language or multi-item requests may need clarification. |
+| [Evaluation](#evaluation-results) | 25 cases run | 21 passed and 4 remain unverified. The evaluation covers text requests only. |
 
 ## Evaluation results
 
@@ -95,17 +105,63 @@ We timed each message from sending it to receiving the full reply. Account setup
 
 ## Connect an MCP client
 
-1. [Create a test token](docs/client.md#connect-an-mcp-client) with a city, diet, allergens and budget. Each request creates a new account with an empty cart. The token lasts two hours.
-2. In MCP Inspector, choose **Streamable HTTP** and enter **https://twiggy-genie-navy-five.vercel.app/mcp**. Use the token for bearer authentication.
-3. List the eight tools and try the [sample Idli Sambar order](docs/client.md#connect-an-mcp-client). Keep the same token through checkout so you stay in the same account.
+### Test login
+
+No shared username or password is required. Each valid `POST /api/eval/token` creates a separate user with an empty cart and returns a bearer token valid for two hours. Run this PowerShell example once per test user.
+
+```powershell
+$base = "https://twiggy-genie-navy-five.vercel.app"
+$profile = '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+$identity = Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" -ContentType "application/json" -Body $profile
+```
+
+Start MCP Inspector with `npx @modelcontextprotocol/inspector` in another terminal. Select **Streamable HTTP** and connect to `https://twiggy-genie-navy-five.vercel.app/mcp`. Set the `Authorization` header to `Bearer <token>`, replacing `<token>` with the value of `$identity.token` from the first terminal. Send that same header on every request for this user. Keep tokens out of logs and screenshots.
+
+### Eight MCP tools
+
+| Step | Tools | Expected result |
+| --- | --- | --- |
+| Browse | `search_restaurants`, `get_menu` | Find a restaurant and inspect dish IDs, prices and eligibility. |
+| Build the cart | `add_to_cart`, `view_cart` | Check the selected dishes, quantities and total. |
+| Review and approve | `preview_order`, `place_order` | The preview returns a `confirmation_id`. After the customer approves, pass it to `place_order` as `{"confirmation_id":"<from preview>"}`. |
+| Follow up | `track_order`, `cancel_order` | Use the returned order ID to check progress or cancel while eligible. |
+
+The confirmation expires after five minutes. Editing the cart requires a new preview. Above ₹2,000, ask for a second explicit approval and use the new confirmation ID returned by the first placement call. See the [Idli Sambar example](docs/client.md#connect-an-mcp-client) for sample inputs.
 
 ## Run locally
 
-Use Python 3.13 and PostgreSQL. The [setup guide](docs/client.md#run-locally) covers installation, loading the menu and starting the website. Direct MCP calls work without a model key. Natural-language chat and voice share a server-side Sarvam key and can incur charges.
+Install Python 3.13 and PostgreSQL. Create a database named `twiggy` and give your local database user permission to create tables. From the repository root in PowerShell, create a virtual environment and copy the [environment template](.env.example) if you don't already have a local configuration.
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.lock
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Edit `DATABASE_URL` in `.env` to use your local credentials. Leave `GENIE_LIVE=false` for direct MCP testing without paid model calls. To enable live chat and voice, set `GENIE_LIVE=true` and supply a server-side `SARVAM_API_KEY`. Shell variables override the file.
+
+```powershell
+python -m alembic upgrade head
+python -m app.catalog.seed data
+python -m uvicorn app.main:create_app --factory --no-access-log --host 127.0.0.1 --port 8000
+```
+
+Check [readiness](http://127.0.0.1:8000/ready), then open [Twiggy](http://127.0.0.1:8000/). For local MCP testing, use `http://127.0.0.1:8000` as both the token and MCP base URL. See the [setup guide](docs/client.md#run-locally) for shell configuration and voice testing.
 
 ## Run the evaluation locally
 
 Follow the [evaluation instructions](docs/client.md#run-the-evaluation-locally) to run the first 25 supplied requests with an isolated test database and a live Sarvam key. The report shows passes, failures, unverified cases, rule violations, tool calls, response times and estimated cost. Local response times may differ from the hosted results.
+
+## AI usage log
+
+| Stage | My role | AI assistance |
+| --- | --- | --- |
+| Design | I set the project scope and chose how the storefront, Genie and external clients should share a cart and handle approvals. | Codex helped compare designs and identify edge cases such as a same-price dish swap after checkout review. |
+| Implementation | I directed the build, reviewed changes and decided which features to release. | Codex generated and revised code across the FastAPI backend, MCP tools, browser interface and tests. |
+| Testing and documentation | I tried ordering flows, flagged issues in conversation and voice interactions, and set priorities for fixes. | Codex helped reproduce failures, run checks, interpret evaluation results and draft the setup and architecture guides. |
+
+**AI in the running app.** Sarvam 105B helps interpret messages, Saaras transcribes speech and Bulbul reads replies aloud. The commerce service checks permissions, prices, dietary rules, budgets and approvals before it changes a cart or places an order.
 
 ## Limits
 
