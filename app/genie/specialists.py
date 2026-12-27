@@ -36,6 +36,10 @@ class RecommendationRequest(DiscoveryRequest):
     goal: Literal["browse", "compare", "clarify", "other"]
 
 
+class RefinementRequest(DiscoveryRequest):
+    goal: Literal["browse", "compare", "other_restaurant", "clarify", "other"]
+
+
 class SelectionRequest(Input):
     goal: Literal["select", "add", "clarify", "other"]
     ordinal: int | None = Field(None, ge=1, le=5)
@@ -64,6 +68,8 @@ Never use preferences, pronouns or generic food words as a dish. 'Idli dikhao' m
 Omit spice and sort unless stated. Ranking first is sorting, not choosing a position.
 Cheapest means lowest price, fastest means shortest ETA. quantity is explicit portions, otherwise omit it.
 Use limit with strict for below or under, inclusive for up to. Omit both fields if no price is stated.
+In Hinglish a price followed by ke andar is inclusive. Nahi after an ingredient excludes it.
+Negated heat means mild. Do not copy conversational fillers into query.
 Only explicit delivery minutes set max_eta_minutes. Preserve vegetarian requirements and excluded allergens.
 An instruction to modify the cart requires other. A search needs no restaurant, price or follow-up.
 Examples of non-default fields:
@@ -75,6 +81,15 @@ Examples of non-default fields:
 Return the current request only."""
 
 PROMPTS = {
+    RefinementRequest: COMMON
+    + """Interpret a follow-up to the displayed food, allowing spelling mistakes.
+If the customer wants the same food sourced elsewhere, use other_restaurant.
+An indirect question about another place or vendor needs no restaurant name.
+Pronouns refer to the displayed dishes. For a source change alone return just the goal.
+Omit the previous dish, outlet, and filters. Only include newly stated constraints.
+Use browse for a new search. Use compare for references to the entire displayed set.
+A count of displayed options is not a portion count. Use other for a selection or edit."""
+    + RULES,
     SimpleSearch: COMMON
     + """Search for a dish. Copy only the literal dish words in the original script.
 Omit query for broad requests. Only include explicit sort and spice preferences.
@@ -93,7 +108,8 @@ outside these fields, edits or a different task.""",
     SelectionRequest: COMMON
     + """Resolve a reference to the displayed list. ordinal is the position starting at 1.
 Explicit add requests, including polite ones, mean add. Pointing alone means select.
-'second one' means ordinal 2 with quantity null. Do not invent quantities, IDs or a selection.""",
+In Hinglish wala links an option to its position and kar do is a request, not a count.
+Only return goal and ordinal unless the customer explicitly specifies portions. Do not repeat labels or context.""",
     OrderRequest: COMMON
     + """Distinguish status (track), recall (history), explicit repeat purchase request (reorder) and cancellation request (cancel).
 Questions about a usual meal or past meals are history. Track is only delivery progress.
@@ -106,6 +122,7 @@ For a direct request to change portions use edit. Never calculate a delta from a
 A yes followed by a correction is an edit, never approval. For indecision use clarify.
 A price for N servings is set N. Only explicit extras or reductions are relative. Set is a final count, increase or decrease is a delta.
 An additional serving means increase by 1. 'What would two extra cost?' means quote, increase, 2.
+When background context mentions another diner, use the final explicit count requested for the cart.
 Omit query unless the message names a food. Never copy the current count.""",
 }
 
@@ -122,12 +139,23 @@ def route(message, context, numbers, ordinals):
     def mentions(pattern):
         return re.search(rf"\b(?:{pattern})\b", s)
 
+    # Basket references can be reads, edits or selections. Keep all goals available.
+    if mentions("cart|basket"):
+        return None
     if mentions("recommendations?|suggestions?"):
         return RecommendationRequest
     if mentions(
         "track|cancel|reorder|usual|history|previous meal|order again|my order|order status"
     ):
         return OrderRequest
+    if (
+        context.get("display")
+        and not mentions("|".join(ordinals))
+        and not mentions(
+            "add|order|pick|select|choose|edit|remove|replace|swap|checkout|review|delete|daal|dal|hata|kar"
+        )
+    ):
+        return RefinementRequest
     if mentions(
         "suggest|recommend|compare|comparison|share|group|diners|meals for|joining"
     ):

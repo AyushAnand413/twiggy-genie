@@ -1,0 +1,16 @@
+.env*
+**/.env*
+.local/
+.venv/
+.venv*/
+.playwright-mcp/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
+*.log
+AGENTS.md
+ARCHITECTURE.md
+tests/
+evals/
+scripts/
+.git/

@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager
 from secrets import token_urlsafe
+from time import monotonic
 
 import httpx
 from jsonschema import Draft202012Validator
@@ -127,7 +128,7 @@ def _decode(name, response):
 
 
 @asynccontextmanager
-async def lazy_connect(engine, actor, t, origin, emit):
+async def lazy_connect(engine, actor, t, origin, emit, *, app=None):
     async with AsyncExitStack() as stack:
         session = None
 
@@ -135,7 +136,7 @@ async def lazy_connect(engine, actor, t, origin, emit):
             nonlocal session
             if session is None:
                 session = await stack.enter_async_context(
-                    connect(engine, actor, t, origin, emit)
+                    connect(engine, actor, t, origin, emit, app=app)
                 )
             return await session(name, **kwargs)
 
@@ -143,19 +144,26 @@ async def lazy_connect(engine, actor, t, origin, emit):
 
 
 @asynccontextmanager
-async def connect(engine, actor, t, origin, emit):
+async def connect(engine, actor, t, origin, emit, *, app=None):
     token = "genie." + token_urlsafe(32)
+    # Windows may try IPv6 first while the development server binds only IPv4.
+    url = httpx.URL(origin)
+    headers = {"Authorization": "Bearer " + token}
+    if url.scheme == "http" and url.host == "localhost":
+        headers["Host"] = url.netloc.decode("ascii")
+        url = url.copy_with(host="127.0.0.1")
     key = digest(token)
     await run_in_threadpool(delegation, engine, actor, key)
     try:
         async with (
             httpx.AsyncClient(
-                headers={"Authorization": "Bearer " + token},
+                transport=httpx.ASGITransport(app=app) if app is not None else None,
+                headers=headers,
                 trust_env=False,
                 follow_redirects=False,
                 timeout=3,
             ) as http,
-            streamable_http_client(origin + "/mcp", http_client=http) as (
+            streamable_http_client(str(url.join("/mcp")), http_client=http) as (
                 read,
                 write,
                 _,
@@ -170,24 +178,38 @@ async def connect(engine, actor, t, origin, emit):
                 nonlocal count
                 if name not in RESULTS or count >= 8:
                     raise ToolError("TOOL_LIMIT")
+                if t is None and name not in {"view_cart", "track_order"}:
+                    raise ToolError("INVALID_ARGUMENT")
                 if name in WRITES:
                     params["request_id"] = digest(
                         f"{t.thread}:{t.turn_id}:{count + 1}:{name}"
                     )
                 # A lost reply can follow a commit. Replay only the identical command.
                 for attempt in range(2):
-                    await run_in_threadpool(check, engine, actor, t)
+                    if t is not None:
+                        await run_in_threadpool(check, engine, actor, t)
                     count += 1
                     emit("tool_started", name)
+                    start = monotonic()
+                    ok = False
                     try:
                         async with asyncio.timeout(3):
                             result = await sdk.call_tool(name, params)
-                        return parse(name, result)
+                        parsed = parse(name, result)
+                        ok = True
+                        return parsed
                     except (TimeoutError, httpx.TransportError):
                         if attempt or count >= 8:
                             raise ToolError("OUTCOME_UNKNOWN") from None
                     finally:
-                        emit("tool_finished", name)
+                        emit(
+                            "tool_finished",
+                            {
+                                "name": name,
+                                "ok": ok,
+                                "ms": round((monotonic() - start) * 1000),
+                            },
+                        )
 
             yield call
     finally:

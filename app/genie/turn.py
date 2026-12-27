@@ -7,14 +7,22 @@ from starlette.concurrency import run_in_threadpool
 
 from app.commerce.contracts import Constraints, Review
 from app.genie.context import conversation, remember_cart, remember_request
-from app.genie.dialogue import clarification, next_action, retain_selection
+from app.genie.dialogue import (
+    clarification,
+    compare_dishes,
+    next_action,
+    retain_selection,
+)
 from app.genie.history import favourites, metadata, order_ids
 from app.genie.intent import JAIN, Intent, interpret, rank
 from app.genie.mcp_client import ToolError
+from app.genie.provider import ProviderConnectionError
 from app.genie.quantity import describe_change
 from app.genie.semantic import (
     QUANTITY_QUESTION,
+    comparison_size,
     dish_catalogue,
+    displayed_selection,
     named_food,
     opening_question,
 )
@@ -35,12 +43,44 @@ def limits(filters):
     return {k: v for k, v in filters.items() if k in Constraints.model_fields}
 
 
+async def other_restaurants(ctx, filters, call):
+    """Read eligible alternatives without changing the draft or the MCP contract."""
+    previous = ctx.get("choices", [])
+    if not previous:
+        return "Which dish would you like to find at another restaurant?"
+    excluded = set(ctx.get("excluded_outlets", []))
+    excluded.update(item["restaurant_id"] for item in previous)
+    filters.pop("restaurant_name", None)
+    options = []
+    cursor = None
+    # The search tool returns details for up to three dishes per page. Taking
+    # three at a time avoids losing eligible matches behind the old outlet.
+    for _ in range(8):
+        page = await call("search_restaurants", **filters, page_size=3, cursor=cursor)
+        options.extend(
+            public(c) for c in page.choices if c.restaurant_id not in excluded
+        )
+        cursor = page.next_cursor
+        if len(options) >= 3 or not cursor or page.reason:
+            break
+    if not options:
+        if cursor:
+            return "I couldn't find another restaurant in the results I checked. Can you narrow the search?"
+        return "I found no other restaurant matching those filters. Your cart is unchanged."
+    ctx.update(choices=options[:3], filters=filters, excluded_outlets=sorted(excluded))
+    names = list(dict.fromkeys(item["restaurant_name"] for item in ctx["choices"]))
+    return {
+        "message": f"Here are options from {', '.join(names)}. Which would you like?",
+        "choices": ctx["choices"],
+    }
+
+
 async def run(engine, actor, t, state, call, attempts, vault, emit):
     ctx = state.context
     s = t.text.casefold().strip()
     action = next_action(state, s, t.reply_revision)
     key = (actor.user_id, t.thread, state.revision - 1, state.pending)
-    reference = vault.take(key)
+    reference = await run_in_threadpool(vault.take, key)
     state.pending = ""
     offered = ctx.pop("offered", None)
     replacement = ctx.pop("replace", None)
@@ -53,6 +93,17 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         if action in {"approve", "high", "switch"}:
             action = "review"
     ctx["profile"] = profile["revision"]
+    # Button commands bind to the visible turn and cart, never to a client price.
+    button_cart = None
+    if t.outlet or t.browse or t.selection or t.line:
+        if t.reply_revision != state.revision - 1:
+            return "Please refresh the conversation."
+        action = "interpret"
+        if t.line or t.selection:
+            button_cart = await call("view_cart")
+            if button_cart.version != t.cart_version:
+                emit("cart_updated", public(button_cart))
+                return "Your cart changed. Please select again."
     if re.search(
         r"\b((?:change|update|edit|new|different).*address|deliver to|delivery location|change location)\b",
         s,
@@ -70,16 +121,6 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         return "Stopped. Your cart is unchanged."
     if action == "clarify":
         return "Which item or action do you mean? Ask for review to confirm your cart."
-    if action in {"cart", "reconcile"}:
-        cart = await call("view_cart")
-        remember_cart(ctx, cart)
-        emit("cart_updated", public(cart))
-        summary = cart_summary(cart)
-        if action == "reconcile":
-            return (
-                summary + " Check order status before retrying an interrupted purchase."
-            )
-        return summary
 
     def review(q):
         state.pending = "high" if q.stage == 2 else "approve"
@@ -142,7 +183,7 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
 
     if action in {"approve", "high", "switch"}:
         if not reference:
-            return "That approval expired. Please request a fresh review."
+            return "STALE_REVIEW. That approval expired or the cart changed. Please request a fresh review."
         if action == "switch":
             return await edit(ctx.pop("switch") | {"proposal_id": reference})
         receipt = await call("place_order", confirmation_id=reference)
@@ -157,6 +198,21 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         emit("order_status", public(order))
         return "Order cancelled."
 
+    if t.line:
+        if t.portions is None or not any(
+            item.dish_id == t.line for item in button_cart.lines
+        ):
+            return "Please select a current cart item."
+        return await edit(
+            {
+                "dish_id": t.line,
+                "quantity": t.portions or 1,
+                "operation": "set" if t.portions else "remove",
+                "expected_version": button_cart.version,
+                "constraints": limits(ctx.get("filters", {})) if t.portions else {},
+            }
+        )
+
     opening_cart = None
     i = None
     filters = ctx.get("filters", {}).copy()
@@ -169,9 +225,18 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         # Only the saved Jain profile enforces jain_friendly through checkout.
         if re.search(JAIN, s) and profile["diet"] != "jain":
             return "Please set your profile diet to Jain so I can verify every dish through checkout."
-        hints = conversation(ctx, key[-1])
+        # A version is only a hint to read the authenticated cart, never a source of lines.
+        if t.cart_version is not None and t.cart_version != ctx.get("version", 0):
+            opening_cart = button_cart or await call("view_cart")
+            if opening_cart.version != t.cart_version:
+                emit("cart_updated", public(opening_cart))
+                return "Your cart changed. Check it before continuing."
+            ctx.pop("line", None)
+            replacement = None
+            remember_cart(ctx, opening_cart)
+        hints = conversation(ctx, key[-1], s)
 
-        if not any(
+        if not (t.outlet or t.browse or t.selection) and not any(
             ctx.get(k) for k in ("choices", "selected", "cart", "history", "outlets")
         ):
             question = opening_question(s)
@@ -185,19 +250,32 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
                 return question
 
         attempts.dish_words, labels = await run_in_threadpool(dish_catalogue, engine)
-        name = named_food(s, labels)
         try:
-            i = (
-                Intent(goal="browse", query=name)
-                if name
-                else await interpret(t.text, hints, attempts)
-            )
+            if t.selection:
+                i = Intent(goal="add", ordinal=t.selection)
+            elif t.outlet:
+                i = Intent(goal="browse", restaurant_name=t.outlet)
+            elif t.browse:
+                i = Intent(goal="browse", query=t.browse)
+            elif selection := displayed_selection(s, ctx.get("choices", [])):
+                i = selection
+            elif name := named_food(s, labels):
+                i = Intent(goal="browse", query=name)
+            else:
+                i = await interpret(t.text, hints, attempts)
+        except ProviderConnectionError:
+            # Interpretation failed before any draft edit. Preserve the request for a user retry.
+            return {
+                "message": "I couldn’t connect to the language service. Your cart is unchanged.",
+                "retryable": True,
+            }
         except ValueError:
-            return clarification(ctx)
+            return clarification(ctx, s)
         action = i.goal
         if action == "clarify" or "clarify" in i.steps:
-            return clarification(ctx)
+            return clarification(ctx, s)
         remember_request(ctx, i)
+        ctx.pop("compared", None)
         if replacement:
             ctx["replace"] = replacement
         retain_selection(ctx, i)
@@ -205,7 +283,10 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         if action in {"quote", "edit"}:
             fresh.pop("quantity", None)
             filters.pop("quantity", None)
-        if (i.query or i.restaurant_name) and action != "edit":
+        if (i.query or i.restaurant_name) and action not in {
+            "edit",
+            "other_restaurant",
+        }:
             filters = limits(filters)
         if i.spice:
             for k in ("min_spice", "max_spice"):
@@ -213,10 +294,23 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         hard = Constraints(**limits(filters)).narrow(Constraints(**limits(fresh)))
         filters.update(fresh)
         filters.update(hard.model_dump(exclude_defaults=True))
+        if action == "other_restaurant":
+            return await other_restaurants(ctx, filters, call)
         if i.query and action == "edit" and i.operation != "replace":
             filters.pop("query", None)
         if action != "quote":
             ctx["filters"] = filters
+
+    if action in {"cart", "reconcile"}:
+        cart = opening_cart or await call("view_cart")
+        remember_cart(ctx, cart)
+        emit("cart_updated", public(cart))
+        summary = cart_summary(cart)
+        if action == "reconcile":
+            return (
+                summary + " Check order status before retrying an interrupted purchase."
+            )
+        return summary
 
     if action == "review":
         cart = await call("view_cart")
@@ -250,7 +344,7 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
 
     choices = ctx.get("choices", [])
     choice = None
-    cart = None
+    cart = button_cart
     replacing = False
 
     async def offer(item, quantity=None):
@@ -362,16 +456,10 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         action = "add"
 
     if action == "compare" and choices and not i.filters() and not i.ordinal:
-        if re.fullmatch(r"compare (?:the )?first two(?: options| dishes)?[.!?]*", s):
-            choices = ctx["choices"] = choices[:2]
-        return {
-            "message": "Previously shown: "
-            + " · ".join(
-                f"{c['dish_name']} at {c['restaurant_name']} — ₹{c['total']}, {c['eta_minutes']} min"
-                for c in choices
-            ),
-            "choices": choices,
-        }
+        if count := comparison_size(s):
+            ctx["compared"] = count
+            choices = choices[:count]
+        return {"message": compare_dishes(choices), "choices": choices}
     if action == "compare":
         action = "browse"
     if action == "spelling":
@@ -426,7 +514,9 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
             )
             query["max_price"] = max(remaining, 0)
         result = await call("search_restaurants", **query)
+        ctx.pop("excluded_outlets", None)
         ctx.pop("selected", None)
+        ctx.pop("compared", None)
         ctx["choices"] = []
         if result.reason:
             ctx["outlets"] = [
@@ -453,6 +543,8 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
                     f"No verified match. I can't add {query['query']} because it lists {conflict}, "
                     "which conflicts with your saved allergy. Would you like other options that respect your exclusions?"
                 )
+            if query.get("query") and "NAME_NOT_FOUND" in result.reasons:
+                return f"No verified match in {place} for {query['query']}. What else would you like me to look for?"
             reason = result.explanation or "No dishes meet these requirements."
             category = query.get("cuisine")
             label = f" for {category}" if category else ""
@@ -468,6 +560,10 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
             result.total_matches != 1 and not re.search(r"\b(pick|any|choose)\b", s)
         ):
             message = "Which would you like to add?"
+            if replacing:
+                message = (
+                    f"Which dish should replace {line.name}? Your cart is unchanged."
+                )
             if query.get("quantity", 1) > 1 and not replacing:
                 message = f"Each option shows the total for {query['quantity']} portions. {message}"
             if query.get("sort") == "fastest" and not replacing:

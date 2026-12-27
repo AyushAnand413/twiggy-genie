@@ -114,6 +114,23 @@ def _start_session(db: Session, uid: UUID) -> str:
     return token
 
 
+def guest_profile() -> Profile:
+    lat, lng = POINTS["Bengaluru"]
+    return Profile(
+        city="Bengaluru",
+        lat=lat,
+        lng=lng,
+        address="City centre",
+        diet="veg",
+        allergens=[],
+    )
+
+
+def guest(db: Session) -> str:
+    """Use an anonymous owner with a browser session, never an evaluator bearer."""
+    return _start_session(db, create_owner(db, guest_profile()))
+
+
 def signup(db: Session, data: Signup) -> str:
     return _start_session(db, create_owner(db, data.profile, data))
 

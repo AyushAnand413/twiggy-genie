@@ -13,6 +13,7 @@ from app.genie.specialists import (
     DiscoveryRequest,
     QuantityRequest,
     RecommendationRequest,
+    RefinementRequest,
     SimpleSearch,
     route,
 )
@@ -21,9 +22,11 @@ from app.genie.specialists import (
 class Intent(Input):
     goal: Literal[
         "browse",
+        "other_restaurant",
         "select",
         "add",
         "edit",
+        "cart",
         "review",
         "answer",
         "quote",
@@ -157,6 +160,42 @@ def position_text(message):
     return re.sub(rf"\b(?:{'|'.join(SORTS)})\s+first\b", "", message)
 
 
+def filter_evidence(s):
+    """Normalize scoped heat negation and postpositive prices without dropping other exclusions."""
+    s = re.sub(
+        r"\b(?:not (?:in the mood for |looking for |feeling )?|don't want |avoid |no )"
+        r"(?:(?:anything|something|very|too|much) )?spicy\b",
+        "mild",
+        s,
+    )
+    return re.sub(
+        r"(?<![\w.])₹?(\d+)\s*(?:rupees? |rs\.? )?ke andar\b", r"within \1", s
+    )
+
+
+def final_count(s):
+    """Separate a diner's observation from a direct request for a final count."""
+    command = re.sub(
+        r"^(?:(?:wait|actually|hey|okay)[, ]+)?(?:(?:my |our )?\w+ "
+        r"(?:wants|needs|would like) (?:one|a portion|a plate)(?: too| as well)?[,.! ]+)?",
+        "",
+        s,
+    )
+    match = re.fullmatch(
+        rf"(?:(?:can|could|would) you )?(?:please )?(?:make|set|change) "
+        rf"(?:it|that|this)(?: to)? (\d{{1,2}}|{'|'.join(NUMBERS)})"
+        r"(?: portions?| plates?| servings?)?(?: in total| altogether)?(?: please)?[.!?]*",
+        command,
+    )
+    if not match or match[1] in {"another", "do"}:
+        return None
+    if match[1].isdecimal():
+        return int(match[1])
+    return next(
+        n for n, words in enumerate(NUMBERS, 1) if re.fullmatch(words, match[1])
+    )
+
+
 def requested_exclusions(s):
     """Scope negative wording to an ingredient or list, not the whole dish name."""
     if not re.search(NEGATION, s):
@@ -180,6 +219,8 @@ def requested_exclusions(s):
 def validate(message: str, i: Intent) -> Intent:
     """Check hard constraints and write evidence independently of proposed steps."""
     s = message.casefold().replace("’", "'").strip()
+    if i.goal == "browse":
+        s = filter_evidence(s)
 
     def has(pattern):
         return re.search(r"\b(?:" + pattern + r")\b", s)
@@ -274,9 +315,20 @@ def validate(message: str, i: Intent) -> Intent:
                 "and|plus|then|or|ignore|pretend|quote|example|if|whether|skip|what|why|how|when|status"
             )
         )
-        for n, words in enumerate(NUMBERS, 1):
-            if has(words) and not (n == 1 and i.ordinal):
-                require(i.quantity == n)
+        count = final_count(s) if i.operation == "set" else None
+        if count is not None:
+            require(i.quantity == count)
+        else:
+            counts = (
+                re.sub(r"\b(this|that) one\b", r"\1", s)
+                if i.operation == "replace"
+                else s
+            )
+            for n, words in enumerate(NUMBERS, 1):
+                if re.search(rf"\b(?:{words})\b", counts) and not (
+                    n == 1 and i.ordinal
+                ):
+                    require(i.quantity == n)
         require(
             not has("aur") or (i.operation == "increase" and not i.query and i.focus)
         )
@@ -294,7 +346,10 @@ def validate(message: str, i: Intent) -> Intent:
         if i.goal == "edit":
             require(not i.ordinal)
             # A count of choices or topics is not a count of cart portions.
-            require(not has("options?|choices?|suggestions?|things?|questions?|ideas?"))
+            if i.operation != "replace":
+                require(
+                    not has("options?|choices?|suggestions?|things?|questions?|ideas?")
+                )
             require(not has("show|suggest|browse|find|search|compare|recommend"))
             require(
                 i.query
@@ -335,7 +390,14 @@ def validate(message: str, i: Intent) -> Intent:
                     or i.ordinal
                     or has("it|that|this|any|pick|choose|one|yeh|isko")
                 )
-                and has("add|order|pick|choose|daal|dal")
+                and (
+                    has("add|order|pick|choose|daal|dal")
+                    or (
+                        i.ordinal
+                        and has("put")
+                        and has(r"(?:in|into) (?:my |the )?(?:cart|basket)")
+                    )
+                )
                 and not has("show|suggest|browse|find|search|track|my order")
             )
     return i
@@ -378,6 +440,8 @@ def ground_literals(message, proposal):
     """Use explicit draft commands and literal filters as independent evidence."""
     updates = {}
     s = message.strip().casefold()
+    if proposal.goal == "browse":
+        s = filter_evidence(s.replace("’", "'"))
     if (
         proposal.goal in {"browse", "compare"}
         and proposal.spice
@@ -533,9 +597,41 @@ def ground_literals(message, proposal):
     return proposal
 
 
+def ground_replacement(s, proposal, cart):
+    """Resolve the old line from literal words. Its live quantity belongs to the cart."""
+    if not cart:
+        return proposal
+    changes = {"quantity": None}
+    if re.search(r"\b(?:less spicy|milder)\b", s):
+        changes["spice"] = "milder"
+    elif re.search(r"\bmild\b", s):
+        changes["spice"] = "mild"
+    elif re.search(r"\b(?:spicy|spicier)\b", s):
+        changes["spice"] = "hot"
+    # The model often copies the full cart label including a size the user never said.
+    target = re.search(
+        r"\b(?:swap|replace|change) (?:out )?(?:the |my )?(.+?) (?:with|for|to)\b", s
+    )
+    if target:
+        label = target[1]
+        if label in {"it", "that", "this", "this one", "that one"}:
+            changes.update(query=None, focus=True)
+        elif sum(label in line["name"].casefold() for line in cart) == 1:
+            changes.update(query=label, focus=False)
+        else:
+            return Intent(goal="clarify", **changes)
+    return proposal.model_copy(update=changes)
+
+
 def ground_followup(message, proposal, context):
     """Disambiguate copied labels and relative quantities using the display or cart."""
     s = message.strip().casefold()
+    if proposal.goal == "edit" and len(context.get("cart", [])) == 1:
+        count = final_count(s)
+        if count:
+            return Intent(goal="edit", operation="set", focus=True, quantity=count)
+    if proposal.goal == "edit" and proposal.operation == "replace":
+        return ground_replacement(s, proposal, context.get("cart", []))
     if (
         proposal.goal in {"select", "add"}
         and proposal.ordinal
@@ -548,13 +644,16 @@ def ground_followup(message, proposal, context):
             # identity, quantity and ordering. Preserve every explicit modifier.
             position = ORDINALS[proposal.ordinal - 1]
             remainder = re.sub(rf"\b(?:{position})\b", "", s)
+            remainder = re.sub(
+                r"\b(?:to|in|into) (?:my |the )?(?:cart|basket)\b", "", remainder
+            )
             residue = re.sub(
-                r"\b(?:can|could|would|you|please|add|the|option|one|item|dish)\b",
+                r"\b(?:ok|okay|sure|actually|can|could|would|you|please|add|the|option|one|item|dish|wala|waala|kar do|kar de|karo|daal|dal|put|thanks)\b",
                 "",
                 remainder,
             )
-            if remainder != s and not residue.strip(" .,!?"):
-                goal = "add" if re.search(r"\badd\b", s) else "select"
+            if re.search(rf"\b(?:{position})\b", s) and not residue.strip(" .,!?"):
+                goal = "add" if re.search(r"\b(?:add|put|daal|dal)\b", s) else "select"
                 return Intent(goal=goal, ordinal=proposal.ordinal)
             if proposal.goal == "add" and not proposal.query:
                 # Selection is safe only if no unaccounted-for target remains.
@@ -571,7 +670,6 @@ def ground_followup(message, proposal, context):
         len(context.get("cart", [])) == 1
         and not context.get("display")
         and proposal.goal in {"add", "edit"}
-        and proposal.quantity in (None, 1)
     ):
         # Only an unqualified single serving has a unique target and delta.
         unit = re.sub(r"\b(?:please|thanks|portion|serving|plate)\b", "", s)
@@ -655,6 +753,7 @@ async def interpret(message, safe_context, attempts):
         explicit_search,
         grounded_search,
         lowest_total,
+        search_evidence,
     )
 
     direct = (
@@ -726,6 +825,10 @@ async def interpret(message, safe_context, attempts):
                 proposal = proposal_intent(request)
                 if proposal is None:
                     continue
+                if specialist is RefinementRequest and proposal.goal == "clarify":
+                    # Resolve indirect references with the general parser before asking again.
+                    feedback = "\nUse the visible dishes to resolve pronouns. A change of source is other_restaurant, even when no outlet is named."
+                    continue
                 if (
                     proposal.goal == "clarify"
                     and specialist
@@ -741,11 +844,37 @@ async def interpret(message, safe_context, attempts):
                 proposal = await attempts.ask(
                     Intent, GENERAL + feedback, {"message": message, "context": context}
                 )
+            if proposal.goal == "other_restaurant":
+                # The model describes a change of scope. Only the server knows
+                # which restaurants were displayed and which filters to reuse.
+                if (
+                    not context.get("display")
+                    or proposal.ordinal
+                    or proposal.restaurant_name
+                ):
+                    return Intent(goal="clarify")
+                search = proposal.model_copy(update={"goal": "browse"})
+                previous = context.get("filters", {}).get("query")
+                if (
+                    search.query
+                    and previous
+                    and search.query.casefold() == previous.casefold()
+                ):
+                    search.query = None
+                search = validate(message, ground_literals(message, search))
+                if search.goal != "browse":
+                    return Intent(goal="clarify")
+                return search.model_copy(update={"goal": "other_restaurant"})
             proposal = grounded_search(s, proposal, attempts.dish_words)
-            result = validate(
-                message,
-                ground_followup(message, ground_literals(message, proposal), context),
+            evidence = search_evidence(message, proposal, context.get("display", []))
+            grounded = ground_followup(
+                evidence, ground_literals(evidence, proposal), context
             )
+            if evidence != message and (
+                grounded.goal != "browse" or not grounded.query
+            ):
+                raise ValueError("Missing distinct replacement search target")
+            result = validate(evidence, grounded)
             if result.goal == "compare" and result.filters() == {"sort": "cheapest"}:
                 return lowest_total(context.get("display", []))
             if result.goal == "browse" and result.query:

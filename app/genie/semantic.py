@@ -39,6 +39,28 @@ def vocabulary(engine):
     return dish_catalogue(engine)[0]
 
 
+def displayed_selection(message, choices):
+    """Bind a whole dish name to the displayed order, leaving mixed requests intact."""
+    phrase = " ".join(message.casefold().split()).strip(" .!,")
+    phrase = phrase.removeprefix("please ").removesuffix(" please").rstrip(",")
+    phrase = re.sub(r"^(?:select|choose|pick|i want|i'll take|go with) ", "", phrase)
+    phrase = phrase.removeprefix("the ")
+    matches = []
+    for position, item in enumerate(choices, 1):
+        name = item["dish_name"].casefold()
+        if phrase in {
+            name,
+            name.partition("(")[0].strip(),
+            name.replace("(", "").replace(")", ""),
+        }:
+            matches.append(position)
+    if len(matches) > 1:
+        return Intent(goal="clarify")
+    if matches:
+        return Intent(goal="select", ordinal=matches[0])
+    return None
+
+
 def named_food(s, labels):
     """A plain catalogue name is a lookup. Never grant edit authority here."""
     phrase = re.sub(
@@ -130,6 +152,41 @@ def explicit_search(s):
         return validate(s, Intent(goal="browse", restaurant_name=match[1]))
 
 
+def search_evidence(message, proposal, display):
+    """Scope a rejected menu label to a read-only change of dish.
+
+    The model supplies the new target. Only a literal reference to a displayed
+    dish can be set aside. Leave dietary clauses for the normal policy checks.
+    """
+    if proposal.goal != "browse" or not display:
+        return message
+    text = message.casefold().replace("’", "'")
+    labels = set()
+    for card in display:
+        family = card.get("dish_name", "").partition("(")[0].casefold().split()
+        labels.update(" ".join(family[i:]) for i in range(len(family)))
+    for label in sorted(labels, key=len, reverse=True):
+        if re.search(rf"\b(?:{'|'.join(ALLERGIES.values())}|{VEG})\b", label):
+            continue
+        dish = re.escape(label)
+        rejection = re.search(
+            rf"\b(?:(?:not|no|don'?t want|do not want)\s+(?:the\s+)?{dish}|{dish}\s+nahin?)\b",
+            text,
+        )
+        if not rejection:
+            continue
+        remaining = text[: rejection.start()] + " " + text[rejection.end() :]
+        target = (proposal.query or "").casefold()
+        if (
+            not target
+            or target in label
+            or not re.search(rf"(?<!\w){re.escape(target)}(?!\w)", remaining)
+        ):
+            raise ValueError("Missing distinct replacement search target")
+        return remaining.strip(" ,.!?")
+    return message
+
+
 def grounded_search(s, proposal, words):
     """Keep unknown named foods. Remove only entire generic or dietary fragments."""
     s = s.casefold()
@@ -160,7 +217,8 @@ def grounded_search(s, proposal, words):
     residual = re.sub(
         rf"\b(?:{VEG}|{GENERIC}|light|any|some|a|an)\b", "", residual
     ).strip(" ,.!?")
-    if query and not residual and query not in words:
+    # A filter repeated as the entire remaining query is not a dish name.
+    if query and (not residual or residual == proposal.spice) and query not in words:
         query = ""
     # An explicit lookup survives a model omission even for absent menu items.
     literal = re.fullmatch(
@@ -186,12 +244,43 @@ def grounded_search(s, proposal, words):
     )
 
 
+def comparison_size(s):
+    """Return the requested prefix length for a comparison of displayed dishes."""
+    match = re.fullmatch(
+        r"(?:(?:can|could|would) you )?(?:please )?compare (?:the )?first "
+        r"(two|three|2|3)(?: options| dishes| items| choices)?(?: for me)?(?: please)?",
+        s.strip(" .!?"),
+    )
+    if match:
+        return 2 if match[1] in {"two", "2"} else 3
+
+
 def display_reference(s, display):
     """Resolve a comparison against server-held totals, declining ties and missing data."""
-    if re.fullmatch(r"compare (?:the )?first two(?: options| dishes)?", s):
+    # A collective reference describes the set on screen, never an item index
+    # or permission to apply that many cart edits.
+    group = re.fullmatch(
+        rf"(?:show |compare )?(both|all)(?: (\d+|{'|'.join(NUMBERS)}))?"
+        r"(?: of)?(?: them| those| these| options| dishes| items)?(?: please)?",
+        s,
+    )
+    if group:
+        size = len(display)
+        count = group[2]
+        matches = (
+            not count
+            or count == str(size)
+            or (0 < size <= len(NUMBERS) and re.fullmatch(NUMBERS[size - 1], count))
+        )
+        if group[1] == "both":
+            matches = size == 2 and not count
+        if matches and size > 1 and all("total" in c for c in display):
+            return Intent(goal="compare")
+        return Intent(goal="clarify")
+    if count := comparison_size(s):
         return Intent(
             goal="compare"
-            if len(display) >= 2 and all("total" in c for c in display[:2])
+            if len(display) >= count and all("total" in c for c in display[:count])
             else "clarify"
         )
     match = re.fullmatch(

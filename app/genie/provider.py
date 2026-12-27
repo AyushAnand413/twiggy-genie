@@ -10,6 +10,10 @@ from app.genie.model_output import customer_input, decode, instruction_for
 DEFAULT_REASONING = "medium"
 
 
+class ProviderConnectionError(ValueError):
+    """Retryable language service failure before a validated action exists."""
+
+
 class Unavailable(Exception):
     """Non-retryable provider error or exhausted turn."""
 
@@ -92,5 +96,7 @@ class Attempts:
             if self.finish_reason != "stop":
                 raise ValueError(f"Incomplete response: {self.finish_reason}")
             return decode(choice["message"], model)
-        except (KeyError, TypeError, IndexError, httpx.TransportError) as exc:
+        except httpx.TransportError as exc:
+            raise ProviderConnectionError("Connection failed") from exc
+        except (KeyError, TypeError, IndexError) as exc:
             raise ValueError("Invalid provider response") from exc

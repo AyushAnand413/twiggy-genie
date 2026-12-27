@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -9,6 +10,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.security import COOKIE, authenticate, bearer, browser_user, throttle
 from app.genie import timing
+from app.genie.approvals import TurnVault
+from app.genie.display import enrich
 from app.genie.mcp_client import ToolError, lazy_connect
 from app.genie.provider import Unavailable
 from app.genie.state import Conflict, Turn, claim, finish, forget, read
@@ -74,22 +77,57 @@ async def stream(app, actor, t, state):
         if event.startswith("tool_") or event == "cart_updated":
             queue.put_nowait(item)
 
+    def stream_text(reply):
+        # Sarvam returns structured intents. Stream only the verified reply, never raw model JSON.
+        message = reply.get("message", "") if isinstance(reply, dict) else reply
+        for part in re.findall(r"(?:\S+\s*){1,3}", message):
+            queue.put_nowait(
+                {
+                    "event": "text_delta",
+                    "data": part,
+                    "revision": state.revision,
+                    "turn_id": str(t.turn_id),
+                }
+            )
+
     async def produce():
         try:
             if state.replay is not None:
                 for item in state.replay:
-                    queue.put_nowait(item)
+                    if (
+                        item["event"].startswith("tool_")
+                        or item["event"] == "cart_updated"
+                    ):
+                        queue.put_nowait(item)
+                for item in state.replay:
+                    if item["event"] == "text":
+                        stream_text(item["data"])
+                for item in state.replay:
+                    if (
+                        not item["event"].startswith("tool_")
+                        and item["event"] != "cart_updated"
+                    ):
+                        queue.put_nowait(item)
                 return
             origin = str(app.settings.public_origin).rstrip("/")
             attempts = provider(app.engine, app.settings)
             try:
                 async with (
                     asyncio.timeout(timing.TURN_SECONDS),
-                    lazy_connect(app.engine, actor, t, origin, emit) as call,
+                    lazy_connect(
+                        app.engine, actor, t, origin, emit, app=app.internal_mcp
+                    ) as call,
                 ):
                     try:
                         reply = await run(
-                            app.engine, actor, t, state, call, attempts, app.vault, emit
+                            app.engine,
+                            actor,
+                            t,
+                            state,
+                            call,
+                            attempts,
+                            TurnVault(app.engine, state),
+                            emit,
                         )
                     except ToolError as exc:
                         state.pending = ""
@@ -107,7 +145,9 @@ async def stream(app, actor, t, state):
                         reply = (
                             "Language service unavailable. Try cart, review or track."
                         )
+                stream_text(reply)
                 emit("text", reply)
+                await run_in_threadpool(enrich, app.engine, events)
             except (TimeoutError, ExceptionGroup, Conflict):
                 state.pending = "interrupted"
                 emit(
@@ -127,6 +167,10 @@ async def stream(app, actor, t, state):
     task = asyncio.create_task(produce())
     try:
         while (item := await queue.get()) is not None:
+            if item["event"] == "text_delta":
+                yield f"event: text_delta\ndata: {json.dumps(item, sort_keys=True)}\n\n"
+                await asyncio.sleep(0)
+                continue
             yield f"id: {t.turn_id}:{item['sequence']}\nevent: {item['event']}\ndata: {json.dumps(item, sort_keys=True)}\n\n"
     finally:
         await asyncio.shield(task)

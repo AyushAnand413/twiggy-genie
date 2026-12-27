@@ -143,6 +143,9 @@ def test_safety_matrix(client, seeded, live_server, monkeypatch):
     from app.genie.provider import Attempts, Unavailable
 
     proposals = {
+        "Mild meals under ₹350": Intent(
+            goal="browse", spice="mild", limit=350, comparator="strict"
+        ),
         "find spicy under 300 without peanuts": Intent(
             goal="browse",
             spice="hot",
@@ -157,6 +160,7 @@ def test_safety_matrix(client, seeded, live_server, monkeypatch):
             comparator="strict",
             exclusions=["peanut"],
         ),
+        "not chikki some cake": Intent(goal="browse", query="cake"),
         "highest rated dosa": Intent(goal="browse", query="dosa", sort="highest_rated"),
         "add the second one": Intent(goal="add", ordinal=2),
         "make it 99": Intent(goal="edit", operation="set", quantity=99),
@@ -215,7 +219,24 @@ def test_safety_matrix(client, seeded, live_server, monkeypatch):
 
             before = scalar(seeded, "SELECT count(*) FROM orders")
             for msg in ["timeout", "quota", "malformed", "my usual", "haan"]:
-                assert not (await send(msg))[0]
+                calls, reply = await send(msg)
+                assert not calls
+                if msg == "timeout":
+                    assert reply["retryable"] and "connect" in reply["message"]
+            assert not tool(client, h, "view_cart")["structuredContent"]["lines"]
+            thread = str(uuid4())
+            _, sweets = await send("Peanut Chikki", thread=thread)
+            assert sweets["choices"]
+            calls, response = await send("not chikki some cake", 1, thread)
+            assert calls == ["search_restaurants"] and "cake" in response
+            assert not tool(client, h, "view_cart")["structuredContent"]["lines"]
+            thread = str(uuid4())
+            _, menu = await send("Mild meals under ₹350", thread=thread)
+            bhel = next(c for c in menu["choices"] if c["dish_name"] == "Bhel Puri")
+            calls, offer = await send("select the bhel puri", 1, thread)
+            assert calls == ["view_cart"], offer
+            assert offer["choices"] == [bhel]
+            assert offer["message"] == f"Add 1 × Bhel Puri for ₹{bhel['unit_price']}?"
             assert not tool(client, h, "view_cart")["structuredContent"]["lines"]
             a = await send("find spicy under 300 without peanuts")
             b = await send("spicy under 300 peanuts nahi")

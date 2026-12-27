@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import Field
 from sqlalchemy import text
 
+from app.catalog.models import DishID
 from app.commerce.contracts import Input
 from app.core.security import digest
 from app.genie import timing
@@ -12,6 +13,12 @@ from app.genie.intent import redact
 
 
 class Turn(Input):
+    outlet: str | None = Field(None, min_length=1, max_length=150, pattern=r"[^\W\d_]")
+    browse: str | None = Field(None, min_length=1, max_length=100, pattern=r"[^\W_]")
+    selection: int | None = Field(None, ge=1, le=5)
+    cart_version: int | None = Field(None, ge=0)
+    line: DishID | None = None
+    portions: int | None = Field(None, ge=0, le=99)
     thread: UUID = Field(strict=False)
     turn_id: UUID = Field(strict=False)
     expected_revision: int = Field(ge=0, lt=2**63 - 1)
@@ -25,6 +32,7 @@ class State:
     pending: str = ""
     context: dict = field(default_factory=dict)
     replay: list | None = None
+    approval: dict | None = None
 
 
 class Conflict(Exception):
@@ -112,7 +120,13 @@ def check(engine, actor, t):
 def finish(engine, actor, t, state, events):
     p = params(actor, t) | {
         "events": json.dumps(events),
-        "state": json.dumps({"pending": state.pending, "context": state.context}),
+        "state": json.dumps(
+            {
+                "pending": state.pending,
+                "context": state.context,
+                "approval": state.approval,
+            }
+        ),
     }
     with engine.begin() as db:
         if not db.execute(

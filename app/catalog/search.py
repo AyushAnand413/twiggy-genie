@@ -236,26 +236,29 @@ def _candidates(
     ).mappings()
 
 
-def search(db: Session, actor: Principal, query: SearchQuery) -> SearchResult:
-    profile = db.execute(
+def _profile(db: Session, actor: Principal):
+    return db.execute(
         text("""
         SELECT city,lat,lng,diet,allergens,budget,revision FROM profiles WHERE user_id=:owner
     """),
         {"owner": actor.user_id},
     ).one()
-    pages = Pages(actor.user_id, profile.revision, query)
-    trip = trips_to((profile.lat, profile.lng))
-    outlets = []
-    branch_id = None
-    if query.restaurant_name is not None:
-        outlet = resolve_restaurant(
-            db, profile.city, trip, query.restaurant_name, pages
-        )
-        if isinstance(outlet, SearchResult):
-            return outlet
-        outlets = [outlet]
-        branch_id = outlet.restaurant_id
 
+
+def catalogue(db: Session, actor: Principal | None) -> list[Choice]:
+    """Return eligible dishes for the bounded city catalogue, without creating a session."""
+    from app.accounts.service import guest_profile
+
+    profile = _profile(db, actor) if actor else guest_profile()
+    results = _ranked(
+        db, profile, SearchQuery(), trips_to((profile.lat, profile.lng)), None, []
+    )
+    return [] if isinstance(results, SearchResult) else results
+
+
+def _ranked(
+    db, profile, query, trip, branch_id, outlets
+) -> list[Choice] | SearchResult:
     rules = FoodRules(
         profile.diet, frozenset(profile.allergens), profile.budget
     ).narrow(
@@ -337,7 +340,6 @@ def search(db: Session, actor: Principal, query: SearchQuery) -> SearchResult:
             failures.add(("CLOSED",))
         elif found_name and not found_cuisine:
             failures.add(("CUISINE_NOT_FOUND",))
-        pages.require_first()
         return no_match(
             failures,
             proposals,
@@ -347,7 +349,29 @@ def search(db: Session, actor: Principal, query: SearchQuery) -> SearchResult:
             outlets=outlets,
         )
     ranked.sort(key=lambda pair: (pair[0], rank(pair[1], query)))
-    choices, cursor = pages.take([item for _, item in ranked])
+    return [item for _, item in ranked]
+
+
+def search(db: Session, actor: Principal, query: SearchQuery) -> SearchResult:
+    profile = _profile(db, actor)
+    pages = Pages(actor.user_id, profile.revision, query)
+    trip = trips_to((profile.lat, profile.lng))
+    outlets = []
+    branch_id = None
+    if query.restaurant_name is not None:
+        outlet = resolve_restaurant(
+            db, profile.city, trip, query.restaurant_name, pages
+        )
+        if isinstance(outlet, SearchResult):
+            return outlet
+        outlets = [outlet]
+        branch_id = outlet.restaurant_id
+
+    ranked = _ranked(db, profile, query, trip, branch_id, outlets)
+    if isinstance(ranked, SearchResult):
+        pages.require_first()
+        return ranked
+    choices, cursor = pages.take(ranked)
     return SearchResult(
         status="MATCHED",
         total_matches=len(ranked),
