@@ -36,6 +36,37 @@ The browser records up to 15 seconds after microphone permission. FastAPI sends 
 
 The server checks for changes about every two seconds and alerts the website. The website then refreshes the cart and order status through the same MCP tools. The delivery simulator uses the time since placement, so restarting the application does not restart a delivery.
 
+### Ordering data model
+
+Each user has a profile and a cart. The cart holds dishes from one restaurant at a time. A checkout review records the exact basket the customer saw. Once the order is placed, the receipt keeps its own copy of the dish details and prices.
+
+```mermaid
+erDiagram
+    users ||--|| profiles : has
+    users ||--|| carts : owns
+    restaurants ||--o{ dishes : offers
+    restaurants |o--o{ carts : supplies
+    carts ||--o{ cart_lines : contains
+    dishes ||--o{ cart_lines : identifies
+    carts ||--o{ reviews : generates
+    users ||--o{ orders : places
+    orders ||--|{ order_lines : records
+```
+
+The diagram shows the core ordering tables. The cart uses `user_id` as its primary key. Each cart line is unique by `(user_id, dish_id)`. An empty cart can have no restaurant. A cart can have many past reviews but only one active review. The approval stages share a `root_id`, which is unique in `orders` so the same checkout cannot produce two receipts.
+
+For example, replacing a ₹272 dosa with a ₹272 paneer dish changes the cart version. The total stays the same, but the earlier confirmation no longer covers the new dish. A later menu price change cannot alter an existing receipt because `order_lines` stores the purchased quantity, unit price and dish snapshot.
+
+### Design trade-offs
+
+| Decision | Benefit | Cost or limitation |
+| --- | --- | --- |
+| Share one FastAPI application and commerce layer | The website and MCP clients apply the same food and checkout rules. | A service outage can affect both channels. |
+| Store cart versions and approvals in PostgreSQL | A stale browser tab cannot silently overwrite a newer reviewed cart during a replacement. | A conflicting edit requires the client to reload the cart and try again. |
+| Expire reviews after five minutes | Limits how long a previous approval request can be used. | A customer who pauses too long must review the cart again. |
+| Keep food rules in code and use Sarvam for language | Direct tools work independently of model availability. | Natural-language requests can add latency and cost, and ambiguous requests may require another turn. |
+| Use catalogue availability without inventing stock counts | The storefront reflects the supplied data. | The catalogue cannot tell customers how many portions remain. Finite-stock tests use controlled fixtures. |
+
 ## 2. Checkout sequence
 
 ```mermaid
