@@ -14,8 +14,9 @@ from app.genie.dialogue import (
     retain_selection,
 )
 from app.genie.history import favourites, metadata, order_ids
-from app.genie.intent import CUISINES, JAIN, Intent, interpret, rank
+from app.genie.intent import JAIN, Intent, interpret, rank
 from app.genie.mcp_client import ToolError
+from app.genie.pairing import pairing, suggest
 from app.genie.provider import ProviderConnectionError
 from app.genie.quantity import describe_change
 from app.genie.semantic import (
@@ -41,40 +42,6 @@ def cart_summary(cart):
 
 def limits(filters):
     return {k: v for k, v in filters.items() if k in Constraints.model_fields}
-
-
-async def side_options(ctx, category, profile, call, cart):
-    """Search only the current outlet. An accompaniment never authorizes a switch."""
-    menu = await call("get_menu", restaurant_id=cart.restaurant_id)
-    constraints = cart.constraints.narrow(Constraints(**limits(ctx.get("filters", {}))))
-    filters = constraints.model_dump(exclude_defaults=True)
-    remaining = (
-        min(profile["budget"], constraints.max_price or profile["budget"]) - cart.total
-    )
-    remember_cart(ctx, cart)
-    for field in ("selected", "compared", "outlets", "choices"):
-        ctx.pop(field, None)
-    ctx["filters"] = filters
-    if remaining <= 0:
-        return "There is no room left in your budget. Your cart is unchanged."
-    query = dict(
-        filters, restaurant_name=menu.name, cuisine=category, max_price=remaining
-    )
-    result = await call("search_restaurants", **query)
-    choices = [
-        public(c) for c in result.choices if c.restaurant_id == cart.restaurant_id
-    ]
-    if not choices:
-        return (
-            f"I couldn't find {category.lower()} at {menu.name} within the ₹{remaining} left. "
-            "One order can only include dishes from one restaurant. "
-            "I kept your cart unchanged. Say review to check out or ask for another side."
-        )
-    ctx["choices"] = choices
-    return {
-        "message": f"These fit the ₹{remaining} left at {menu.name}. Which would you like to add?",
-        "choices": choices,
-    }
 
 
 async def other_restaurants(ctx, filters, call):
@@ -118,6 +85,7 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
     state.pending = ""
     offered = ctx.pop("offered", None)
     replacement = ctx.pop("replace", None)
+    pair = ctx.pop("pair", [])
     profile = await run_in_threadpool(metadata, engine, actor)
     if ctx.get("profile") != profile["revision"]:
         ctx.clear()
@@ -213,6 +181,34 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         emit("cart_updated", public(cart))
         if not cart.lines:
             return "Your cart is empty."
+        # A pair still needs two independent edits. Never ask to buy a partial meal.
+        if pair and len(cart.lines) == 1 and args.get("operation", "add") == "add":
+            added = cart.lines[0]
+            if added.quantity == 1 and added.dish_id in {c["dish_id"] for c in pair}:
+                other = next(c for c in pair if c["dish_id"] != added.dish_id)
+                remaining = (
+                    min(
+                        profile["budget"],
+                        cart.constraints.max_price or profile["budget"],
+                    )
+                    - cart.total
+                )
+                if (
+                    other["restaurant_id"] == cart.restaurant_id
+                    and other["total"] <= remaining
+                ):
+                    ctx["choices"] = [other]
+                    ctx["offered"] = {
+                        "item": other,
+                        "version": cart.version,
+                        "quantity": 1,
+                    }
+                    state.pending = "add_selected"
+                    return {
+                        "message": cart_summary(cart)
+                        + f" Add {other['dish_name']} too for ₹{other['total']}?",
+                        "choices": [other],
+                    }
         return await preview(cart.version)
 
     if action in {"approve", "high", "switch"}:
@@ -268,21 +264,19 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
             ctx.pop("line", None)
             replacement = None
             remember_cart(ctx, opening_cart)
-        # Only handle a plain accompaniment here. Extra constraints need interpretation.
-        side = re.fullmatch(
-            r"(?:no[, ]+)?(?:i want to |please )?(?:recomm?en?d|suggest|show|add|find) "
-            r"(?:me )?(?:a |some )?([a-z ]+?) (?:along with|with|to go with|to) "
-            r"(?:this|that|it|my cart|my order)(?: please)?[.!?]?",
-            s,
-        )
-        if (
-            side
-            and not (t.outlet or t.browse or t.selection)
-            and (category := CUISINES.get(side[1]))
-        ):
-            cart = opening_cart or await call("view_cart")
-            if cart.lines:
-                return await side_options(ctx, category, profile, call, cart)
+        attempts.dish_words, labels = await run_in_threadpool(dish_catalogue, engine)
+        if not (t.outlet or t.browse or t.selection):
+            request = pairing(s, labels, attempts.dish_words)
+            if request and (request.side or ctx.get("cart") or opening_cart):
+                cart = opening_cart or await call("view_cart")
+                answer = await suggest(
+                    request, ctx, cart, profile, limits(filters), call
+                )
+                if isinstance(answer, dict):
+                    ctx["choices"] = answer["choices"]
+                    if not cart.lines and request.anchor:
+                        ctx["pair"] = answer["choices"]
+                return answer
         hints = conversation(ctx, key[-1], s)
 
         if not (t.outlet or t.browse or t.selection) and not any(
@@ -298,7 +292,6 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
             elif question:
                 return question
 
-        attempts.dish_words, labels = await run_in_threadpool(dish_catalogue, engine)
         try:
             if t.selection:
                 i = Intent(goal="add", ordinal=t.selection)
@@ -401,6 +394,8 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
         current = await call("view_cart")
         remember_cart(ctx, current)
         count = quantity or item["quantity"]
+        if pair and item in pair:
+            ctx["pair"] = pair
         ctx["offered"] = {"item": item, "version": current.version, "quantity": count}
         state.pending = "add_selected"
         verb = "Replace with" if ctx.get("replace") else "Add"
