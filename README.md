@@ -1,14 +1,26 @@
 # Twiggy Genie
 
-Order food through a web chat or an MCP assistant. Both use the same eight authenticated tools to search **3,000 dishes at 120 restaurants across six cities**, edit a shared cart and approve a simulated order.
+Twiggy Genie lets you find food, edit your cart and track a simulated order through web chat or any MCP-compatible assistant. Both use the same eight tools to check your diet, listed allergens and budget before checkout.
 
-[Open Twiggy](https://twiggy-genie-navy-five.vercel.app/) · [Connect an MCP client](#connect-an-mcp-client) · [Evaluation results](#evaluation-results) · [Architecture](ARCHITECTURE.md)
+[Try Twiggy](https://twiggy-genie-navy-five.vercel.app/) · [Connect an MCP client](#connect-an-mcp-client) · [View evaluation results](#evaluation-results)
+
+### Tech stack
+
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-00796B?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169A1?logo=postgresql&logoColor=white)
+![MCP Python SDK](https://img.shields.io/badge/MCP-Python_SDK-303846?logo=modelcontextprotocol&logoColor=white)
+![Sarvam 105B](https://img.shields.io/badge/Sarvam-105B-BC4619)
+![JavaScript](https://img.shields.io/badge/JavaScript-242424?logo=javascript)
+![Vercel](https://img.shields.io/badge/Vercel-000000?logo=vercel&logoColor=white)
+
+[**System architecture**](ARCHITECTURE.md) · See how Genie and the MCP server work together, from a customer’s first message to the order receipt.
 
 ![Twiggy’s Bengaluru storefront with restaurant cards, filters and Ask Genie](docs/images/storefront.jpg)
 
 ## From a search to a reviewed cart
 
-Open **Ask Genie** in Bengaluru. Ask “Show me spicy vegetarian food under ₹300”, then say “Add the first one”. In this session Genie found Mysore Masala Dosa for ₹272 and waited for approval.
+Browse **3,000 dishes from 120 restaurants across six cities**. Open **Ask Genie** in Bengaluru. Ask “Show me spicy vegetarian food under ₹300”, then say “Add the first one”. In this session Genie found Mysore Masala Dosa for ₹272 and waited for approval.
 
 | Find a dish | Review before ordering |
 | --- | --- |
@@ -30,6 +42,8 @@ The storefront and chat share one cart. Expand the tool trace to inspect each st
 | Estimated model cost | ₹0.362094 |
 
 **Why four are unverified.** O05 and O15 had no eligible biryani, so checkout never started. O06 named an absent restaurant, so its injection test never ran. O20 had no Mumbai outlet classified as Desserts, leaving no recommendation to check against the price and allergen limits. All four remain in the denominator.
+
+Outside these 25 cases, separate tests verify that [orders above ₹2,000 require a second approval](tests/test_mcp_audit.py#L288) and [hidden instructions in restaurant descriptions cannot change profiles, carts or restaurant availability](tests/test_matching_cart.py#L322).
 
 ### All 25 evaluation cases
 
@@ -136,4 +150,3 @@ For the regression suite run `python -m pytest -q` with the isolated test databa
 
 - Orders and delivery are simulated. Ingredient checks depend on listed allergens. Missing labels cannot guarantee allergy safety.
 - Natural-language interpretation can ask for unnecessary clarification. A separate browser probe reproduced this when the message combined city, spice, budget and a peanut exclusion.
-- The supplied high-value and injection scenarios requested unavailable items. Dedicated checks cover those rules separately from the 25-case score.
