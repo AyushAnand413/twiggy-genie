@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -19,7 +20,7 @@ from app.core.settings import Settings
 from app.genie import chat
 from app.transport import rest
 from app.transport.mcp.server import MCP
-from app.web import events
+from app.web import events, voice
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,7 +31,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
-            async with mcp.manager.run():
+            async with (
+                mcp.manager.run(),
+                httpx.AsyncClient(trust_env=False, timeout=20) as voice_client,
+            ):
+                app.state.voice_client = voice_client
                 yield
         finally:
             engine.dispose()
@@ -41,6 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = config
     app.include_router(chat.router)
     app.include_router(events.router)
+    app.include_router(voice.router)
     # Vercel serves public/ at the edge and omits it from the Python bundle.
     if events.STATIC.is_dir():
         app.add_api_route("/", events.page, methods=["GET"], include_in_schema=False)

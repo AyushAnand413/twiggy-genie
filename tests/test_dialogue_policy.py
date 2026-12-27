@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -66,10 +67,13 @@ def test_small_search_and_hindi():
             "choices": [
                 {
                     "finish_reason": "stop",
-                    "message": {"content": '{"goal":"browse","query":"पनीर"}'},
+                    "message": {
+                        "content": json.dumps({"goal": "browse", "query": query})
+                    },
                 }
             ]
         }
 
-    result = asyncio.run(interpret("पनीर दिखाओ", {}, Attempts(fake)))
-    assert result.filters()["query"] == "paneer"
+    for query, expected in [("पनीर", "paneer"), ("पनीर टिक्का", "paneer tikka")]:
+        result = asyncio.run(interpret(query + " दिखाओ", {}, Attempts(fake)))
+        assert result.filters()["query"] == expected

@@ -2,7 +2,7 @@
 
 Find a meal, change your cart and track your order through Twiggy’s web chat or an assistant that supports the Model Context Protocol (MCP). Both use the same eight tools and check your diet, listed allergens and budget before checkout. All orders are simulated.
 
-[Try Twiggy](https://twiggy-genie-navy-five.vercel.app/) · [Connect an MCP client](#connect-an-mcp-client) · [View evaluation results](#evaluation-results)
+[Try Twiggy](https://twiggy-genie-navy-five.vercel.app/) · [Try voice](#voice-input-and-spoken-replies) · [Connect an MCP client](#connect-an-mcp-client) · [View evaluation results](#evaluation-results)
 
 ### Tech stack
 
@@ -26,7 +26,15 @@ Twiggy lists **3,000 dishes from 120 restaurants across six cities**. Choose Ben
 | --- | --- |
 | ![Genie recommends a spicy vegetarian dosa within budget](docs/images/search.jpg) | ![The cart shows one dosa, a 20-minute ETA and a confirmation button](docs/images/review.jpg) |
 
-The storefront and chat share one cart. You can see which tools Genie used and follow delivery updates in the conversation. In supported browsers, you can dictate a request, edit it before sending and listen to the reply. The first recording downloads the speech model. You can also opt in to suggestions based on past orders.
+The storefront and chat share one cart. You can see which tools Genie used and follow delivery updates in the conversation. You can also opt in to suggestions based on past orders.
+
+## Voice input and spoken replies
+
+Open **Ask Genie**, tap the **microphone** and allow microphone access in your browser. Try “Mujhe masala dosa dikhao under ₹300.” Pause or tap again to stop. Check the dish, quantity and budget in the transcript, edit it if needed, then press **Send**. Dictation never submits a message or confirms an order on its own.
+
+Choose **Listen** on any reply to hear a short version. The **speaker** in the chat header reads the latest reply and turns on automatic playback for future dictated messages. Typed messages stay silent unless you choose playback.
+
+Sarvam **Saaras v4** transcribes up to 15 seconds of English, Hindi or Hinglish audio. **Bulbul v4 Flash** reads the reply aloud. If transcription is slow, tap the microphone to cancel and type instead. If playback fails, Genie tries browser speech synthesis.
 
 ## Evaluation results
 
@@ -93,7 +101,7 @@ We timed each message from sending it to receiving the full reply. Account setup
 
 ## Run locally
 
-Use Python 3.13 and PostgreSQL. The [setup guide](docs/client.md#run-locally) covers installation, loading the menu and starting the website. Direct MCP calls work without a model key. Natural-language chat requires a Sarvam key and can incur charges.
+Use Python 3.13 and PostgreSQL. The [setup guide](docs/client.md#run-locally) covers installation, loading the menu and starting the website. Direct MCP calls work without a model key. Natural-language chat and voice share a server-side Sarvam key and can incur charges.
 
 ## Run the evaluation locally
 

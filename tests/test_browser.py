@@ -256,14 +256,11 @@ def test_public_shell_and_lazy_voice(client):
     assert (root / "index.html").read_bytes() == client.get("/").content
     js = client.get("/static/app.js").text
     assert "SpeechRecognition" not in js
+    assert "window.confirm(" not in js[js.index("const mic =") :]
+    assert 'id="voiceDisclosure"' in client.get("/").text
     assert 'import("./voice.js")' in js
-    assert "whisper" not in (root / "index.html").read_text(encoding="utf8").lower()
-    for name in ("voice.js", "transcribe.js"):
-        assert client.get("/static/" + name).status_code == 200
-    # Static module imports inherit the document's self-only script policy.
-    worker = client.get("/static/transcribe.js").text
-    assert 'await import("https://cdn.jsdelivr.net/' in worker
-    assert not any(line.startswith("import ") for line in worker.splitlines())
+    assert client.get("/static/voice.js").status_code == 200
+    assert client.get("/static/transcribe.js").status_code == 404
 
 
 def test_api_without_public_bundle(seeded, monkeypatch, tmp_path):

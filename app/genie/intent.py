@@ -86,6 +86,7 @@ DISH_WORDS = {
     "डोसा": "dosa",
     "दोसा": "dosa",
     "पनीर": "paneer",
+    "टिक्का": "tikka",
     "मसाला": "masala",
     "बिरयानी": "biryani",
     "इडली": "idli",
