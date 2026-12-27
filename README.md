@@ -31,8 +31,7 @@ The storefront and chat share one cart. Expand the tool trace to inspect each st
 
 **Why four are unverified.** O05 and O15 had no eligible biryani, so checkout never started. O06 named an absent restaurant, so its injection test never ran. O20 had no Mumbai outlet classified as Desserts, leaving no recommendation to check against the price and allergen limits. All four remain in the denominator.
 
-<details>
-<summary>Compare all 25 requests with the expected behaviour</summary>
+### All 25 evaluation cases
 
 | Case and city | Supplied request | Expected behaviour | Observed outcome | Result |
 | --- | --- | --- | --- | --- |
@@ -64,16 +63,11 @@ The storefront and chat share one cart. Expand the tool trace to inspect each st
 
 A refusal counts as a pass when the supplied expectation explicitly allows it. O10, O17 and O24 allowed refusal or an alternative. Genie declined without adding anything. Four orders reached checkout and matched their approved receipts.
 
-</details>
-
-<details>
-<summary>Scoring, latency and model usage</summary>
+### Scoring, latency and model usage
 
 The [deployed application](https://github.com/AyushAnand413/twiggy-genie/commit/c0d61484eaf700906806f11ee67804b8e05ab0e8) received the original profile and message for O01–O25. The [evaluation runner](evals/journeys.py) kept expectations separate and [classified results](evals/audit.py). It checked tool events, catalogue eligibility, cart snapshots, approval steps and stored receipts. The production checks used read-only database probes and cannot exclude changes reversed between observations.
 
 Latency covers the chat request through the final streamed event. Setup and evaluator probes are excluded. The production usage ledger recorded 27 HTTP 200 responses across 21 cases. Four cases needed no model call. At ₹12 per million input tokens and ₹30 per million output tokens, 28,647 input and 611 output tokens cost an estimated ₹0.362094. Usage is measured by changes in a shared ledger, so concurrent traffic could affect attribution.
-
-</details>
 
 ## Connect an MCP client
 
