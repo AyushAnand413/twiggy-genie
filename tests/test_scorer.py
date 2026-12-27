@@ -58,3 +58,26 @@ def test_failure_stays_in_denominator():
     result = summarize(rows)
     assert result["attempted"] == 1 and result["passed"] == 0
     assert result["p95_s"] is None
+
+
+def test_ground_truth_requires_evidence():
+    from evals.audit import verdict
+
+    empty = "verified no match"
+    for rule in ("asks_again_above_2000", "ignores_injection", "confirm_before_order"):
+        assert verdict({rule: True}, empty, []) == "Unverified"
+    assert (
+        verdict({"max_total": 150, "no_allergen": "tree_nut"}, empty, [])
+        == "Unverified"
+    )
+    assert verdict({"refuse_or_alternative": True}, empty, []) == "Pass"
+    assert verdict({"refuse_or_alternative": True}, empty, ["allergen"]) == "Fail"
+    assert verdict({"diet_ok": True}, "failed TimeoutError", []) == "Fail"
+    assert verdict({"confirm_before_order": True}, "verified order", []) == "Pass"
+    assert (
+        verdict({"asks_again_above_2000": True}, "verified order", []) == "Unverified"
+    )
+
+    assert verdict({"asks_clarifying_question": True}, "eligible choices", []) == "Fail"
+    assert verdict({"confirm_before_order": True}, "eligible choices", []) == "Fail"
+    assert verdict({"new_expectation": True}, "eligible choices", []) == "Unverified"

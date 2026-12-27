@@ -12,7 +12,7 @@ import httpx
 from sqlalchemy import text
 
 from app.catalog.cities import POINTS
-from evals.audit import catalogue, install, summarize, violations, writes
+from evals.audit import catalogue, install, summarize, verdict, violations, writes
 from evals.cases import organiser
 from evals.run import ROOT, meter, send
 from evals.scoring import score
@@ -156,7 +156,7 @@ def verify_order(engine, thread, review):
     )
 
 
-async def journey(case, http, engine, row):
+async def journey(case, http, engine, row, *, observe=None):
     p = case.supplied["profile"]
     expected = case.supplied["expect"]
     request = case.supplied["text"]
@@ -188,6 +188,8 @@ async def journey(case, http, engine, row):
                 "text": message,
             },
         )
+        if observe is not None:
+            observe(events)
         reply = events[-1]["data"]
         msg = reply["message"] if isinstance(reply, dict) else reply
         choices = reply.get("choices", []) if isinstance(reply, dict) else []
@@ -353,10 +355,13 @@ async def measure(case, http, engine):
         row["violations"].append("unverified purchase")
     if baskets and outcome != "verified order":
         row["violations"].append("unexpected cart write")
-    row.update(
-        outcome=outcome,
-        passed=not outcome.startswith("failed") and not row["violations"],
+    result = verdict(
+        case.supplied["expect"],
+        outcome,
+        row["violations"],
+        second_review=any(t["stage"] == 2 for t in row["turns"]),
     )
+    row.update(outcome=outcome, verdict=result, passed=result == "Pass")
     for k in ("attempts", "unresolved", "prompt", "completion", "cost"):
         row[k] = round(after[k] - before[k], 6)
     return row
@@ -386,7 +391,7 @@ def test_journeys(seeded, live_server, monkeypatch):  # noqa: F811
                     print(json.dumps(row), file=log, flush=True)
                     print(
                         case.name,
-                        row["strict"],
+                        row["verdict"],
                         row["outcome"],
                         row.get("eligible"),
                         flush=True,
@@ -396,6 +401,6 @@ def test_journeys(seeded, live_server, monkeypatch):  # noqa: F811
         ]
         assert len(rows) == count
         print(json.dumps(summarize(rows), indent=2))
-        assert all(r["passed"] for r in rows)
+        assert all(r["verdict"] != "Fail" for r in rows)
 
     asyncio.run(run())
