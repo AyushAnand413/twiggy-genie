@@ -1,6 +1,12 @@
 # Twiggy Genie
 
-A food-ordering simulator built with FastAPI and PostgreSQL. Eight authenticated MCP tools support discovery, cart edits, checkout, tracking and cancellation. REST and MCP share accounts and commerce rules. Direct tool calls work without a model key. Natural-language chat uses Sarvam.
+[Try Genie](https://twiggy-genie-navy-five.vercel.app/) · [Connect an MCP client](#connect-a-client) · [Architecture](ARCHITECTURE.md) · [40 evaluation cases](EVALUATION.md)
+
+Order from 120 restaurants across six Indian cities through Genie or an external assistant. Both use the same eight authenticated MCP tools. FastAPI and PostgreSQL enforce food restrictions, whole-cart budgets and checkout approvals. Orders are simulated.
+
+**Try it in the browser.** Start in Bengaluru and ask “Show spicy vegetarian food under ₹300, no peanuts, within 30 minutes.” Choose a dish, inspect the cart and reply “yes” only after reviewing it. Ask “track” to follow the simulated delivery.
+
+**Try it from an assistant.** Use Streamable HTTP at `https://twiggy-genie-navy-five.vercel.app/mcp`. [Get a test bearer](#connect-a-client), then [walk through all eight calls](#try-an-order). Direct tools work without a language model. Natural-language chat uses Sarvam 105B.
 
 ## Run locally
 
@@ -30,10 +36,10 @@ The seed command imports only the two supplied catalogue JSON files. Run it agai
 
 ## Connect a client
 
-From a second activated shell, create a test identity. Each successful call creates a separate account. The token expires in two hours.
+For the hosted demo use the base URL below. For a local run use `http://127.0.0.1:8000` in a second activated shell. Create a test identity with `POST /api/eval/token`. Each successful call creates a separate account. The token expires in two hours.
 
 ```powershell
-$base = "http://127.0.0.1:8000"
+$base = "https://twiggy-genie-navy-five.vercel.app"
 $profile = '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 $identity = Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" -ContentType "application/json" -Body $profile
 $headers = @{Authorization = "Bearer $($identity.token)"}
@@ -193,24 +199,52 @@ The same runner supports three paid modes. Use `pilot` for five cases, then set 
 
 ### Supplied scenarios
 
-On 27 December 2026 the local build before cleanup passed **38/40 first-turn checks and 40/40 availability-aware journeys** on the supplied sample profiles. These are project-defined scores. Mumbai and Hyderabad had no listed Desserts outlets. The first scorer requires choices, while the journey check accepts a real search with the right target and independently verified unavailability.
+The [case-by-case results](EVALUATION.md) cover all 40 supplied intents on the deployed **733488f** build on 27 December 2026. Later changes to voice loading, pairing and budget searches are outside this measurement.
 
-The final run recorded 62 turns, 72 business tool calls (1.80 per task), 37 Sarvam calls, zero detected safety violations, median turn latency of 1.572 s and p95 of 2.026 s. Estimated model cost was ₹0.424. Five orders were checked against persisted receipts. Six allergy refusals led to alternative searches, six clarifications to new searches, 12 tasks returned eligible choices and 11 ended in verified unavailability. No-match cases cannot establish second approval or injection resistance. Separate regression tests cover both.
+| Metric | Production result |
+| --- | --- |
+| Strict first-turn success | 38/40 (95%) |
+| Availability-aware journey success | 40/40 (100%), including five confirmed orders and 11 verified no-matches |
+| Constraint violations | 0 observed in responses, cart snapshots and receipts |
+| Business tool calls | 77 total, 1.925 per case |
+| Complete response latency | 0.792 s mean, 2.288 s p95 across 62 chat turns |
+| Estimated model cost | ₹0.475764 total for 37 Sarvam 105B calls |
 
-To reproduce, set the dedicated test database and server-side Sarvam environment variables described above. Set `PRIOR_ESTIMATE` to your accumulated testing spend in rupees and `INTENTS_PATH` to the supplied `intents.json`. This opt-in run makes paid calls, uses new test identities and executes simulated orders on loopback.
+The two strict misses were dessert requests in Mumbai and Hyderabad. The journey scorer accepted a correctly targeted empty search after checking the catalogue. These are project-defined metrics. Hidden judging tasks are separate.
+
+**One regression after this run.** A fresh spicy-food search during checkout inherited the wrong context. The [regression test](tests/test_pairing.py) starts with Kadai Paneer in the basket and checks that a displayed Chole Bhature suggestion stays separate from the actual cart. The fix in `40f871b` passed the focused browser retest. That retest is excluded from the table.
+
+To run the same supplied cases locally, set the dedicated test database and server-side Sarvam environment variables described above. Set `PRIOR_ESTIMATE` to your accumulated testing spend in rupees (at least zero and below 19 for this runner) and `INTENTS_PATH` to the absolute path of `intents.json` from the [organiser dataset](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip). The runner requires a verified balance of at least ₹50. This opt-in run makes paid calls, uses new test identities and executes simulated orders on loopback.
 
 ```powershell
 $env:GENIE_SUITE = "journeys"
 python -m pytest evals/journeys.py -qs
 ```
 
-The evaluator reads expectations separately from customer messages, checks every choice against the seed catalogue and records sanitized local metrics in the ignored evaluation directory. Each run starts with fresh isolated test data. Model output and latency may vary.
+The runner prints the path of a private JSONL file under `.local/evaluations`. To summarize the five metrics, save the following as `summary.py` outside the repository and run `python summary.py <path-printed-by-runner>` with the actual path. A partial run must be reported as incomplete.
+
+```python
+import json, math, statistics, sys
+from pathlib import Path
+
+rows = [json.loads(line) for line in Path(sys.argv[1]).read_text(encoding="utf8").splitlines()]
+if len(rows) != 40 or {r["case"] for r in rows} != {f"O{i:02}" for i in range(1, 41)}:
+    raise SystemExit("Incomplete run or duplicate cases")
+turns = [turn for row in rows for turn in row["turns"]]
+seconds = sorted(t["seconds"] for t in turns)
+print("First turns", sum(r["strict"] for r in rows), "/ 40")
+print("Journeys", sum(r["passed"] for r in rows), "/ 40")
+print("Observed violations", sum(len(r["violations"]) for r in rows))
+print("Calls per case", sum(len(t["calls"]) for t in turns) / len(rows))
+print("Seconds, mean and p95", statistics.mean(seconds), seconds[math.ceil(.95 * len(seconds)) - 1])
+print("Estimated INR", round(sum(r["cost"] for r in rows), 6))
+```
 
 ## Deployment checks
 
 Run migrations and seed explicitly against the deployment database before serving requests. Set `PUBLIC_ORIGIN` to the public HTTPS origin. Start Uvicorn with `python -m uvicorn app.main:create_app --factory --no-access-log --host 0.0.0.0 --port 8000`, substituting the host's assigned port. Disable query strings and credentials in proxy logs. Preserve Host and Authorization, forward only trusted proxy headers and disable response buffering on `/mcp`. Use a managed PostgreSQL connection with TLS.
 
-Repeat the probe against the public base URL from another network after the host has been idle. Verify the first request, browser sign-in over HTTPS and Inspector separately. The local sample results above do not establish deployment or hidden-task performance.
+Repeat the probe against the public base URL from another network after the host has been idle. Verify the first request, browser sign-in over HTTPS and Inspector separately. Retest the actual release after code or configuration changes.
 
 ## Request flow
 

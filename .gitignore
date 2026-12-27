@@ -1,7 +1,9 @@
-# Only the root README belongs in the submission branch.
+# Only evaluator-facing documentation belongs in the repository.
 *.[mM][dD]
 *.markdown
 !/README.md
+!/ARCHITECTURE.md
+!/EVALUATION.md
 
 # Local configuration and credentials
 .local/
