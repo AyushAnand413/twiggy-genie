@@ -1,10 +1,37 @@
-# Client examples
+# Setup and client guide
 
-Start with the [test profile and bearer](../README.md#connect-an-mcp-client). These examples reuse the same account.
+[Project overview](../README.md) · [System architecture](../ARCHITECTURE.md) · [Local setup](#run-locally) · [Evaluation instructions](#run-the-evaluation-locally)
+
+## Connect an MCP client
+
+Use the same test account for the examples below. Connect using **Streamable HTTP** at `https://twiggy-genie-navy-five.vercel.app/mcp`. Each successful `POST /api/eval/token` creates a fresh profile, empty cart and two-hour bearer. Keep the same token throughout a task.
+
+```powershell
+$base = "https://twiggy-genie-navy-five.vercel.app"
+$profile = '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+$identity = Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" -ContentType "application/json" -Body $profile
+$headers = @{Authorization = "Bearer $($identity.token)"}
+Invoke-RestMethod -Uri "$base/api/restaurants/R001/menu" -Headers $headers
+```
+
+In a separate terminal, run `npx @modelcontextprotocol/inspector`, select Streamable HTTP through the Inspector proxy, enter the MCP URL and set the `Authorization` header to `Bearer <token>` using the value in `$identity.token`. Connect and list tools. Keep the token out of screenshots and logs.
+
+| Tool | Arguments | Expected result |
+| --- | --- | --- |
+| `search_restaurants` | `{"query":"Idli"}` | Eligible choices with estimated delivery times |
+| `get_menu` | `{"restaurant_id":"R001"}` | D0005, Idli Sambar, INR 286 |
+| `add_to_cart` | `{"dish_id":"D0005"}` | One portion in a fresh cart |
+| `view_cart` | `{}` | Current cart and version |
+| `preview_order` | `{}` | Quote, destination, expiry and confirmation ID |
+| `place_order` | `{"confirmation_id":"<from preview>"}` | After explicit approval, an order ID |
+| `track_order` | `{"order_id":"<from placement>"}` | Current status and `can_cancel` |
+| `cancel_order` | `{"order_id":"<from placement>"}` | CANCELLED if still eligible |
+
+Ask the customer to approve the displayed basket before placement. Reviews expire after five minutes. Above ₹2,000, the first placement returns a new review and requires another approval. Use a fresh `request_id` for every write and reuse it only for an identical retry. Cancel before preparation begins at 40 seconds.
 
 ## Search for a meal
 
-For the Bengaluru profile above, call `search_restaurants` with the following arguments. The customer wants a spicy vegetarian dish under INR 300 within 30 minutes. The profile already excludes peanuts.
+For the Bengaluru test profile, call `search_restaurants` with the following arguments. The customer wants a spicy vegetarian dish under INR 300 within 30 minutes. The profile already excludes peanuts.
 
 ```json
 {"min_spice":4,"max_price":299,"max_eta_minutes":30}
@@ -25,7 +52,7 @@ Search returns up to 20 dishes by default. Set `page_size` from 1 to 50. For exa
 - `veg_only` and `exclusions` can narrow saved preferences. Repeat the REST parameter for multiple exclusions. Only listed allergens can be checked. Missing labels cannot establish real-world allergy safety.
 - With `quantity` set to 2, none of the four dishes fit the budget. The response separates `reasons` and optional `alternatives` from exact matches. An alternative proposes one change to heat or minimum rating and requires consent. For example, two milder Pav Bhajis (D2724) cost INR 184 and take about 28 minutes. A search never edits the cart.
 
-Delivery uses the saved coordinates. City-only accounts use simulated points from [cities.py](../app/catalog/cities.py). Haversine distance assumes a 6,371 km Earth radius. Round travel time up to whole minutes at 20 km/h and add the longest preparation time once for a single kitchen.
+Delivery uses the saved coordinates. When only a city is supplied, Twiggy uses a fixed location in that city. Haversine distance assumes a 6,371 km Earth radius. Round travel time up to whole minutes at 20 km/h and add the longest preparation time once for a single kitchen.
 
 ## Find a restaurant by name
 
@@ -74,3 +101,37 @@ Read the server-sent events in sequence. Display transient `text_delta` chunks a
 For “haan”, also send `reply_revision` equal to the displayed question revision. An approval can answer only that question. Above ₹2,000, a second review needs another turn and its own reply revision. The thread stores a digest and expiry. A new worker can reconstruct a still-active confirmation from the authenticated review and request record. Claiming the next turn consumes the pending state, and an expired or changed review requires a fresh preview. Change the delivery address in the authenticated profile before requesting another review.
 
 `GET /api/chat/{thread}` returns up to 100 recent exchanges from the last 30 days. `DELETE /api/chat/{thread}` removes an idle thread. Conversation references expire after 30 minutes. Personalization is separate and off by default. When enabled, “my usual” requires the same dish on at least two of the last ten delivered orders in the current city within 90 days. Genie checks the current menu again before suggesting it.
+
+## Run locally
+
+Use Python 3.13 and PostgreSQL. Create separate application and test databases. The application needs migration privileges and the test user needs permission to create temporary schemas.
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.lock
+python -m pip check
+$env:DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/twiggy"
+$env:PUBLIC_ORIGIN = "http://127.0.0.1:8000"
+python -m alembic upgrade head
+python -m app.catalog.seed data
+python -m uvicorn app.main:create_app --factory --no-access-log --host 127.0.0.1 --port 8000
+```
+
+Replace the connection values before running. Check `GET /ready` after seeding. Use HTTPS for secure browser cookies. Direct MCP tools work without a model key. For natural language, supply `SARVAM_API_KEY` securely and set `GENIE_LIVE=true` in the server environment before startup. Live requests incur provider charges. Usage is recorded without an application spending cap.
+
+## Run the evaluation locally
+
+Download the [organiser dataset](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip) and extract `intents.json`. In an activated shell, set `SARVAM_API_KEY` privately and replace the database and file paths below. This reproduces the cases locally. Hosted timings can differ. The runner starts its own local server, migrates and seeds a random schema, then drops that schema. The test database name must end in `_test`.
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/twiggy_test"
+$env:INTENTS_PATH = "C:\data\twiggy_genie_v1\intents.json"
+$env:GENIE_SUITE = "journeys"
+$env:GENIE_CASES = "25"
+python -m pytest evals/journeys.py -qs
+```
+
+This paid run uses cases O01–O25 in file order. Set `GENIE_CASES` to `40` for the entire set. The runner prints the aggregate metrics and saves private case records under `.local/evaluations/`. Report interrupted runs as incomplete.
+
+For the regression suite run `python -m pytest -q` with the isolated test database configured. The [SDK integration test](../tests/test_remote_mcp.py) also passed against the hosted endpoint with two fresh users.
