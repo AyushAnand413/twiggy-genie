@@ -84,9 +84,7 @@ def provider(engine, settings):
         if not settings.genie_live or not settings.sarvam_api_key:
             raise Unavailable
         bound = len(json.dumps(body).encode()) + 1024
-        key = await run_in_threadpool(
-            reserve, engine, bound, body["max_tokens"]
-        )
+        key = await run_in_threadpool(reserve, engine, bound, body["max_tokens"])
         start = monotonic()
         # Slow first responses were timing out twice. Leave room for tools and retry.
         timeout = timing.MODEL_SECONDS[attempts.used - 1]

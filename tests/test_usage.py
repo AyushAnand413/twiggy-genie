@@ -17,7 +17,12 @@ def test_usage_continues_above_twenty_rupees(seeded):
         keys = list(pool.map(lambda _: reserve(seeded, 10000, 512), range(3)))
     assert len(set(keys)) == 3
     with seeded.connect() as db:
-        assert db.scalar(text("SELECT estimate FROM model_usage WHERE id=:id"), {"id": key}) > 20
+        assert (
+            db.scalar(
+                text("SELECT estimate FROM model_usage WHERE id=:id"), {"id": key}
+            )
+            > 20
+        )
 
 
 @pytest.mark.parametrize("status", [401, 402, 429])

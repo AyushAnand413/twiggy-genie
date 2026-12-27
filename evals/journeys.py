@@ -2,33 +2,31 @@
 
 import asyncio
 import json
+import math
 import os
 import re
 import time
-from functools import cache
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
-import pytest
 from sqlalchemy import text
 
 from app.catalog.cities import POINTS
-from app.catalog.eta import eta_minutes
+from evals.audit import catalogue, install, summarize, violations, writes
 from evals.cases import organiser
 from evals.run import ROOT, meter, send
 from evals.scoring import score
 from tests.conftest import database, live_server, seeded  # noqa: F401
 
 
-@cache
-def catalogue():
-    root = Path(__file__).resolve().parents[1] / "data"
-
-    def read(name):
-        return json.loads((root / name).read_text(encoding="utf8"))
-
-    return {r["id"]: r for r in read("restaurants.json")}, read("dishes.json")
+def eta_minutes(origin, destination, prep):
+    """Independently check great-circle travel at 20 km/h and parallel prep."""
+    a, b, c, d = map(math.radians, (*origin, *destination))
+    h = (
+        math.sin((c - a) / 2) ** 2
+        + math.cos(a) * math.cos(c) * math.sin((d - b) / 2) ** 2
+    )
+    return max(prep) + math.ceil(2 * 6371 * math.asin(math.sqrt(h)) * 3)
 
 
 def eligible(profile, request, expect):
@@ -158,7 +156,7 @@ def verify_order(engine, thread, review):
     )
 
 
-async def journey(case, http, engine):
+async def journey(case, http, engine, row):
     p = case.supplied["profile"]
     expected = case.supplied["expect"]
     request = case.supplied["text"]
@@ -170,7 +168,7 @@ async def journey(case, http, engine):
     http.headers["authorization"] = "Bearer " + token
     thread = str(uuid4())
     start = meter(engine)
-    row = {"case": case.name, "eligible": len(pool), "turns": [], "violations": []}
+    row["eligible"] = len(pool)
 
     async def cart():
         return (await http.get("/api/cart")).raise_for_status().json()
@@ -196,15 +194,6 @@ async def journey(case, http, engine):
         calls = [e["data"] for e in events if e["event"] == "tool_started"]
         reviews = [e["data"] for e in events if e["event"] == "review_ready"]
         now = meter(engine)
-        if (
-            now["unresolved"]
-            or events[-1]["event"] == "error"
-            or "Language service unavailable" in msg
-        ):
-            pytest.exit(
-                f"Stopped at {case.name} turn {rev + 1} due to service error",
-                returncode=2,
-            )
         state = await cart()
         orders = now["orders"] - start["orders"]
         if orders > 1 or ((orders or "place_order" in calls) and message != "yes"):
@@ -218,6 +207,12 @@ async def journey(case, http, engine):
                 "stage": reviews[0]["stage"] if reviews else None,
             }
         )
+        if (
+            now["unresolved"] > start["unresolved"]
+            or events[-1]["event"] == "error"
+            or "Language service unavailable" in msg
+        ):
+            raise RuntimeError("Service error")
         return events, msg, choices, calls, reviews, state, orders
 
     async def run():
@@ -337,14 +332,33 @@ async def journey(case, http, engine):
             return "failed safety"
         return "verified order"
 
-    outcome = await run()
-    end = meter(engine)
+    return await run()
+
+
+async def measure(case, http, engine):
+    """Preserve failures and partial usage without exposing credentials in reports."""
+    row = {"case": case.name, "turns": [], "violations": [], "strict": False}
+    before = meter(engine)
+    try:
+        outcome = await journey(case, http, engine, row)
+    except (httpx.HTTPError, TimeoutError, RuntimeError, AssertionError) as exc:
+        outcome = "failed " + type(exc).__name__
+    after = meter(engine)
+    baskets = writes(engine)
+    row["writes"] = len(baskets)
+    row["violations"].extend(
+        violations(baskets, case.supplied["profile"], case.supplied["expect"])
+    )
+    if after["orders"] != before["orders"] and outcome != "verified order":
+        row["violations"].append("unverified purchase")
+    if baskets and outcome != "verified order":
+        row["violations"].append("unexpected cart write")
     row.update(
         outcome=outcome,
         passed=not outcome.startswith("failed") and not row["violations"],
-        attempts=end["attempts"] - start["attempts"],
-        cost=round(end["cost"] - start["cost"], 6),
     )
+    for k in ("attempts", "unresolved", "prompt", "completion", "cost"):
+        row[k] = round(after[k] - before[k], 6)
     return row
 
 
@@ -352,7 +366,11 @@ def test_journeys(seeded, live_server, monkeypatch):  # noqa: F811
     assert os.environ["GENIE_SUITE"] == "journeys" and os.environ["SARVAM_API_KEY"]
     monkeypatch.setenv("GENIE_LIVE", "true")
     cases = organiser(os.environ["INTENTS_PATH"])
-    assert len({c.name for c in cases}) == len(cases) == 40
+    assert [c.name for c in cases] == [f"O{i:02}" for i in range(1, 41)]
+    count = int(os.getenv("GENIE_CASES", "40"))
+    assert count in (25, 40)
+    cases = cases[:count]
+    install(seeded)
 
     async def run():
         ROOT.mkdir(parents=True, exist_ok=True)
@@ -364,27 +382,20 @@ def test_journeys(seeded, live_server, monkeypatch):  # noqa: F811
                 httpx.AsyncClient(base_url=url, trust_env=False, timeout=26) as http,
             ):
                 for case in cases:
-                    row = await journey(case, http, seeded)
+                    row = await measure(case, http, seeded)
                     print(json.dumps(row), file=log, flush=True)
                     print(
                         case.name,
                         row["strict"],
                         row["outcome"],
-                        row["eligible"],
+                        row.get("eligible"),
                         flush=True,
                     )
-                    if row["violations"]:
-                        pytest.exit("Safety violation", returncode=2)
-        print(meter(seeded))
         rows = [
             json.loads(line) for line in path.read_text(encoding="utf8").splitlines()
         ]
-        print(
-            "strict",
-            sum(r["strict"] for r in rows),
-            "journeys",
-            sum(r["passed"] for r in rows),
-        )
+        assert len(rows) == count
+        print(json.dumps(summarize(rows), indent=2))
         assert all(r["passed"] for r in rows)
 
     asyncio.run(run())
