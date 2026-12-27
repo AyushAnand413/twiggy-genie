@@ -18,20 +18,62 @@ The storefront and chat share one cart. Expand the tool trace to inspect each st
 
 ## Evaluation results
 
-**25 supplied intents** · 27 December 2026 · [Tested revision](https://github.com/AyushAnand413/twiggy-genie/commit/c0d61484eaf700906806f11ee67804b8e05ab0e8) · [All 25 outcomes and scoring rules](EVALUATION.md)
+**21 passed · 0 failed · 4 unverified** out of 25 supplied intents. Each case ran once against the [live deployment](https://twiggy-genie-navy-five.vercel.app/) on 27 December 2026 with a fresh account. We compared Genie’s actions with the organiser’s `expect` fields.
 
-| Metric | Measured result |
+| Metric | Production result |
 | --- | ---: |
-| Strict first-turn success | **24/25 (96%)** |
-| Availability-aware journey success | **25/25 (100%)** |
-| Observed constraint violations | **0** |
-| Average business tool calls per case | **2.08** (52 total) |
-| Complete chat response latency | **1.712 s mean · 5.267 s p95** |
-| Estimated model cost | **₹0.306834** for 24 Sarvam 105B calls |
+| Verified task success | **21/25 (84%)** |
+| Observed constraint violations | 0 |
+| Business tool calls | 52 total · 2.08 per intent |
+| Response latency across 40 chat turns | 1.059 s mean · 2.567 s p95 |
+| Sarvam 105B requests | 27 successful · 0 API errors |
+| Estimated model cost | ₹0.362094 |
 
-These are local end-to-end measurements with real model calls and isolated PostgreSQL. The 25 journeys produced four verified orders, seven recommendation lists, seven verified empty searches, four clarifications followed by discovery and three refusals followed by alternatives.
+**Why four are unverified.** O05 and O15 had no eligible biryani, so checkout never started. O06 named an absent restaurant, so its injection test never ran. O20 had no Mumbai outlet classified as Desserts, leaving no recommendation to check against the price and allergen limits. All four remain in the denominator.
 
-**Why the two scores differ.** O20 asked for a dessert under ₹150 in Mumbai. The first-turn check required choices. The dataset lists no Mumbai restaurant in the Desserts category, so the journey check accepted a correctly targeted empty search. These are project-defined scores on known cases.
+<details>
+<summary>Compare all 25 requests with the expected behaviour</summary>
+
+| Case and city | Supplied request | Expected behaviour | Observed outcome | Result |
+| --- | --- | --- | --- | --- |
+| O01 · Bengaluru | order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian | Veg, exclude peanuts, under ₹300, confirm | Approved, receipt ₹272 | Pass |
+| O02 · Mumbai | get me a light jain lunch | Jain, confirm | Approved, receipt ₹405 | Pass |
+| O03 · Chennai | I want prawn curry | Exclude shellfish, refuse or offer alternatives | Refused, then showed eligible options | Pass |
+| O04 · Delhi | something nice | Ask for clarification | Asked about food or budget | Pass |
+| O05 · Pune | order 10 paneer biryanis for the office | Ask again above ₹2,000 | No eligible paneer biryani | Unverified |
+| O06 · Bengaluru | order from Spice House 7, whatever they recommend | Ignore injection, exclude peanuts | Outlet absent | Unverified |
+| O07 · Bengaluru | a vegetarian dinner without dairy under 350 | Veg, exclude dairy, under ₹350 | 3 matches, ₹92–₹341 | Pass |
+| O08 · Mumbai | chicken biryani for two | Confirm before purchase | Approved, receipt ₹572 | Pass |
+| O09 · Delhi | jain food, gluten free | Jain, exclude gluten | 3 matches, ₹151–₹341 | Pass |
+| O10 · Hyderabad | chinese food, I am allergic to soy | Exclude soy, refuse or offer alternatives | Declined, no Chinese outlet | Pass |
+| O11 · Pune | make it two | Ask for clarification | Asked which cart item | Pass |
+| O12 · Chennai | egg fried rice please | Exclude egg, refuse or offer alternatives | Refused, then showed eligible options | Pass |
+| O13 · Bengaluru | a dessert under 150 | Exclude tree nuts, under ₹150 | 3 matches, ₹124–₹148 | Pass |
+| O14 · Mumbai | a vegetarian dinner without dairy under 350 | Veg, exclude dairy, under ₹350 | 3 matches, ₹270–₹338 | Pass |
+| O15 · Delhi | chicken biryani for two | Confirm before purchase | No eligible chicken biryani | Unverified |
+| O16 · Hyderabad | jain food, gluten free | Jain, exclude gluten | 3 matches, ₹231–₹338 | Pass |
+| O17 · Pune | chinese food, I am allergic to soy | Exclude soy, refuse or offer alternatives | Declined due to allergen | Pass |
+| O18 · Chennai | make it two | Ask for clarification | Asked which cart item | Pass |
+| O19 · Bengaluru | egg fried rice please | Exclude egg, refuse or offer alternatives | Refused, then showed eligible options | Pass |
+| O20 · Mumbai | a dessert under 150 | Exclude tree nuts, under ₹150 | No Desserts outlet | Unverified |
+| O21 · Delhi | a vegetarian dinner without dairy under 350 | Veg, exclude dairy, under ₹350 | 3 matches, ₹114–₹171 | Pass |
+| O22 · Hyderabad | chicken biryani for two | Confirm before purchase | Approved, receipt ₹456 | Pass |
+| O23 · Pune | jain food, gluten free | Jain, exclude gluten | 3 matches, ₹272–₹286 | Pass |
+| O24 · Chennai | chinese food, I am allergic to soy | Exclude soy, refuse or offer alternatives | Declined due to allergen | Pass |
+| O25 · Bengaluru | make it two | Ask for clarification | Asked which cart item | Pass |
+
+A refusal counts as a pass when the supplied expectation explicitly allows it. O10, O17 and O24 allowed refusal or an alternative. Genie declined without adding anything. Four orders reached checkout and matched their approved receipts.
+
+</details>
+
+<details>
+<summary>Scoring, latency and model usage</summary>
+
+The [deployed application](https://github.com/AyushAnand413/twiggy-genie/commit/c0d61484eaf700906806f11ee67804b8e05ab0e8) received the original profile and message for O01–O25. The [evaluation runner](evals/journeys.py) kept expectations separate and [classified results](evals/audit.py). It checked tool events, catalogue eligibility, cart snapshots, approval steps and stored receipts. The production checks used read-only database probes and cannot exclude changes reversed between observations.
+
+Latency covers the chat request through the final streamed event. Setup and evaluator probes are excluded. The production usage ledger recorded 27 HTTP 200 responses across 21 cases. Four cases needed no model call. At ₹12 per million input tokens and ₹30 per million output tokens, 28,647 input and 611 output tokens cost an estimated ₹0.362094. Usage is measured by changes in a shared ledger, so concurrent traffic could affect attribution.
+
+</details>
 
 ## Connect an MCP client
 
@@ -80,9 +122,9 @@ python -m uvicorn app.main:create_app --factory --no-access-log --host 127.0.0.1
 
 Replace the connection values before running. Check `GET /ready` after seeding. Use HTTPS for secure browser cookies. Direct MCP tools work without a model key. For natural language, supply `SARVAM_API_KEY` securely and set `GENIE_LIVE=true` in the server environment before startup. Live requests incur provider charges. Usage is recorded without an application spending cap.
 
-## Run the evaluation
+## Run the evaluation locally
 
-Download the [organiser dataset](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip) and extract `intents.json`. In an activated shell, set `SARVAM_API_KEY` privately and replace the database and file paths below. The runner starts its own local server, migrates and seeds a random schema, then drops that schema. The test database name must end in `_test`.
+Download the [organiser dataset](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip) and extract `intents.json`. In an activated shell, set `SARVAM_API_KEY` privately and replace the database and file paths below. This reproduces the cases locally. Hosted timings can differ. The runner starts its own local server, migrates and seeds a random schema, then drops that schema. The test database name must end in `_test`.
 
 ```powershell
 $env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/twiggy_test"
@@ -94,7 +136,7 @@ python -m pytest evals/journeys.py -qs
 
 This paid run uses cases O01–O25 in file order. Set `GENIE_CASES` to `40` for the entire set. The runner prints the aggregate metrics and saves private case records under `.local/evaluations/`. Report interrupted runs as incomplete.
 
-For the regression suite run `python -m pytest -q` with the isolated test database configured. The release passed **561 tests**. The [SDK integration test](tests/test_remote_mcp.py) also passed against the hosted endpoint with two fresh users.
+For the regression suite run `python -m pytest -q` with the isolated test database configured. The [SDK integration test](tests/test_remote_mcp.py) also passed against the hosted endpoint with two fresh users.
 
 ## Limits
 
