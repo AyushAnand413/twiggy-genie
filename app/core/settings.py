@@ -8,6 +8,9 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr
+    sarvam_api_key: SecretStr | None = None
+    genie_live: bool = False
+    verified_balance: float | None = None
     public_origin: AnyHttpUrl = AnyHttpUrl("https://localhost:8000")
 
     @field_validator("public_origin")

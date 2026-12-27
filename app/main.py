@@ -15,6 +15,8 @@ from app.accounts.service import PasswordBusy
 from app.commerce.operations import Rejected
 from app.core.database import DB, make_engine
 from app.core.settings import Settings
+from app.genie import chat
+from app.genie.dialogue import Vault
 from app.transport import rest
 from app.transport.mcp.server import MCP
 
@@ -34,6 +36,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Twiggy Genie", lifespan=lifespan, redirect_slashes=False)
     app.state.engine = engine
+    app.state.settings = config
+    app.state.vault = Vault()
+    app.include_router(chat.router)
 
     app.include_router(router)
     app.include_router(rest.router)
@@ -96,7 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             if not db.scalar(
                 text("""
-                SELECT EXISTS(SELECT 1 FROM alembic_version WHERE version_num='005_switch')
+                SELECT EXISTS(SELECT 1 FROM alembic_version WHERE version_num='006_genie')
                    AND EXISTS(SELECT 1 FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id)
             """)
             ):

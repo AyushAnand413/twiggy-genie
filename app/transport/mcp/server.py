@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, Response
 
 from app.core.security import Principal, authenticate, bearer
@@ -74,7 +75,7 @@ class MCP:
 
     def resolve(self, token: str) -> Principal:
         with Session(self.engine) as db:
-            return authenticate(db, token)
+            return authenticate(db, token, mcp=True)
 
     async def __call__(self, scope, receive, send):
         request = Request(scope)
@@ -109,7 +110,10 @@ class MCP:
                 return await Response("Invalid Content-Type header", 400)(
                     scope, receive, send
                 )
-            body = await Request(scope, receive).body()
+            try:
+                body = await Request(scope, receive).body()
+            except ClientDisconnect:
+                return
             invalid = invalid_envelope(body)
             if invalid is not None:
                 return await invalid(scope, receive, send)

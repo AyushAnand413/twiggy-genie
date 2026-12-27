@@ -11,6 +11,7 @@ from app.commerce.operations import Rejected, execute
 from app.core.security import Principal
 
 PREPARING_AT = 40
+DELIVERED_AT = 100
 _ORDER_QUERY = """SELECT id, placed_at, cancelled_at, snapshot->'cart' AS cart,
                          statement_timestamp() AS read_at
                   FROM orders WHERE id=:id AND user_id=:uid"""
@@ -28,7 +29,7 @@ def _stage(seconds: float) -> str:
         return "ACCEPTED"
     if seconds < 70:
         return "PREPARING"
-    if seconds < 100:
+    if seconds < DELIVERED_AT:
         return "OUT_FOR_DELIVERY"
     return "DELIVERED"
 

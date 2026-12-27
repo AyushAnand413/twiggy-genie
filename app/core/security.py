@@ -47,7 +47,21 @@ def issue(db: Session, owner: UUID, kind: str) -> dict[str, str]:
     return {"id": str(key), "token": token}
 
 
-def authenticate(db: Session, token: str, *, browser: bool = False) -> Principal:
+def authenticate(
+    db: Session, token: str, *, browser: bool = False, mcp: bool = False
+) -> Principal:
+    if mcp and token.startswith("genie."):
+        parent = db.execute(
+            text("""SELECT c.user_id,c.id,'genie' FROM delegations d
+           JOIN credentials c ON c.id=d.parent AND c.user_id=d.owner
+           WHERE d.digest=:key AND d.expires>clock_timestamp()
+           AND c.kind IN ('session','eval') AND c.revoked_at IS NULL
+           AND c.expires_at>clock_timestamp()"""),
+            {"key": digest(token)},
+        ).first()
+        if parent:
+            return Principal(*parent)
+        raise HTTPException(401, "Authentication required")
     row = (
         db.execute(
             text("""
@@ -91,8 +105,10 @@ def browser_user(request: Request, db: DB) -> Principal:
     return actor
 
 
-def throttle(request: Request, db: Session, action: str, limit: int) -> None:
-    """One minute per IP and operation. Commit before login so failures count."""
+def throttle(
+    request: Request, db: Session, action: str, limit: int, *, owner: UUID | None = None
+) -> None:
+    """Minute bucket by operation and owner or IP. Commit so failures count."""
     ip = request.client.host if request.client else "unknown"
     hits = db.scalar(
         text("""
@@ -102,7 +118,7 @@ def throttle(request: Request, db: Session, action: str, limit: int) -> None:
             hits=CASE WHEN r.starts_at=excluded.starts_at THEN r.hits+1 ELSE 1 END,
             starts_at=excluded.starts_at RETURNING hits
     """),
-        {"bucket": digest(action + ":" + ip)},
+        {"bucket": digest(action + ":" + (str(owner) if owner else ip))},
     )
     db.commit()
     if hits > limit:
