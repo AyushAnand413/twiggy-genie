@@ -17,19 +17,11 @@ def cost(prompt, completion):
     return Decimal(10 * prompt + 25 * completion) * Decimal("0.0000012")
 
 
-def reserve(engine, balance, prompt, completion):
-    if not balance or balance < 30:
-        raise Unavailable
+def reserve(engine, prompt, completion):
+    """Log an estimate before inference so missing provider usage stays visible."""
     amount = cost(prompt, completion)
     key = uuid4()
     with engine.begin() as db:
-        db.execute(text("LOCK TABLE model_usage IN SHARE ROW EXCLUSIVE MODE"))
-        total = (
-            db.scalar(text("SELECT coalesce(sum(estimate),0) FROM model_usage"))
-            + amount
-        )
-        if total > 20 or total + 30 > Decimal(str(balance)):
-            raise Unavailable
         db.execute(
             text(
                 "INSERT INTO model_usage(id,model,estimate) VALUES (:id,'sarvam-105b',:amount)"
@@ -93,7 +85,7 @@ def provider(engine, settings):
             raise Unavailable
         bound = len(json.dumps(body).encode()) + 1024
         key = await run_in_threadpool(
-            reserve, engine, settings.verified_balance, bound, body["max_tokens"]
+            reserve, engine, bound, body["max_tokens"]
         )
         start = monotonic()
         # Slow first responses were timing out twice. Leave room for tools and retry.

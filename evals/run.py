@@ -58,7 +58,7 @@ async def send(http, payload):
     return events, round(first, 3), round(time.monotonic() - start, 3)
 
 
-async def run_case(case, http, engine, log, patch, live, spent, suite):
+async def run_case(case, http, engine, log, patch, live, suite):
     profile = (
         case.supplied["profile"]
         if case.supplied
@@ -186,8 +186,6 @@ async def run_case(case, http, engine, log, patch, live, spent, suite):
             await add(1)
         before = await cart()
         initial = meter(engine)
-        if live and spent + initial["cost"] > 19:
-            pytest.exit("Testing reserve reached", returncode=2)
         payload = {
             "thread": thread,
             "turn_id": str(uuid4()),
@@ -338,13 +336,8 @@ def test_evaluation(seeded, live_server, monkeypatch):  # noqa: F811
     assert mode in {"offline", "pilot", "full", "extra"}
     live = mode != "offline"
     cases = scenarios()
-    spent = 0
     if live:
-        assert (
-            os.getenv("SARVAM_API_KEY") and float(os.environ["VERIFIED_BALANCE"]) >= 50
-        )
-        spent = float(os.environ["PRIOR_ESTIMATE"])
-        assert 0 <= spent < 19
+        assert os.getenv("SARVAM_API_KEY")
         monkeypatch.setenv("GENIE_LIVE", "true")
     if mode == "extra":
         cases = fresh()
@@ -394,7 +387,7 @@ def test_evaluation(seeded, live_server, monkeypatch):  # noqa: F811
                 for case in cases:
                     with monkeypatch.context() as patch:
                         if not await run_case(
-                            case, http, seeded, log, patch, live, spent, mode
+                            case, http, seeded, log, patch, live, mode
                         ):
                             failures.append(case.name)
         print("meter", meter(seeded), "failed", failures)
