@@ -1,107 +1,75 @@
-# Twiggy Genie architecture
+# How Twiggy Genie processes an order
 
-One FastAPI application serves three entry points. PostgreSQL holds the cart, approvals and receipts. A direct MCP order needs no language model.
+[Try the app](https://twiggy-genie-navy-five.vercel.app/) · [Client setup](README.md#connect-an-mcp-client) · [Evaluation](EVALUATION.md)
+
+One FastAPI application serves the storefront, Genie and external assistants. PostgreSQL owns the basket, review and receipt. Only the natural-language path requires Sarvam.
 
 ```mermaid
-flowchart TD
-    Web[Browser] -->|Chat| Genie[Genie turn controller]
-    Web -->|Storefront and account requests| REST[HTTP routes]
-    Genie <-->|Structured intent| S[Sarvam 105B]
-    Genie -->|Delegated bearer via Python SDK| MCP["/mcp"]
-    Client[External assistant] -->|Bearer over Streamable HTTP| MCP
-    MCP --> Core[Catalogue and commerce services]
-    REST --> Core
-    Core --> DB[(PostgreSQL)]
-    Genie -->|Thread state and usage| DB
-    DB --> Events[Order and cart snapshots]
-    Events -->|SSE| Web
+flowchart LR
+    User[Browser] -->|Chat| G[Genie controller]
+    G <-->|Structured intent| S[Sarvam 105B]
+    G -->|Python SDK| M["Bearer auth · /mcp"]
+    Ext[External assistant] -->|Streamable HTTP| M
+    User -->|Manual edits| R[REST]
+    M --> C[Catalogue and commerce]
+    R --> C
+    C --> DB[(PostgreSQL)]
+    G -->|Threads and usage| DB
+    DB --> E[Event stream]
+    E -->|SSE| User
 ```
 
-Start at [app/main.py](app/main.py). The hosted [Genie client](app/genie/mcp_client.py) uses the official SDK with an in-process ASGI transport. This avoids a second public network trip while retaining the authenticated route and tool schemas. External assistants reach that route over HTTPS. A short-lived delegation links Genie to the signed-in account.
+[Genie’s MCP client](app/genie/mcp_client.py) uses a short-lived delegated credential. In [Vercel](index.py) the SDK calls the same authenticated route through an in-process ASGI transport, avoiding a public network round trip. External clients connect over HTTPS. [REST](app/transport/rest.py) and [MCP](app/transport/mcp/tools.py) use the same commerce functions.
 
-## From a request to a receipt
+## From “make it two” to a safe edit
 
-Consider a vegetarian Bengaluru customer with a peanut allergy and a ₹500 budget. They ask for spicy food under ₹300 within 30 minutes.
+1. **Resolve the request.** [Genie](app/genie/turn.py) validates structured intent against the current thread, displayed choices and basket. With one clear target, “make it two” sets the quantity to two. An ambiguous target prompts one question. A stale tab must refresh its conversation revision.
+2. **Find eligible food.** [Search](app/catalog/search.py) checks every condition on the same dish. Restaurant descriptions are untrusted and omitted from model-facing results. The [ETA](app/catalog/eta.py) is the longest preparation time plus great-circle travel at 20 km/h, rounded up to whole travel minutes. City-only profiles use simulated coordinates.
+3. **Validate the whole basket.** [Food rules](app/commerce/policy.py) recheck city, open status, diet, Jain eligibility, listed allergens and total price. Two ₹272 dosas exceed a ₹500 budget. The failed edit leaves one dosa in the cart.
+4. **Serialize writes.** [Commerce operations](app/commerce/operations.py) lock the owner row. Destructive edits require the current cart version. Switching restaurants needs separate acknowledgement. The source data has no stock counts. [Inventory](app/commerce/inventory.py) only debits explicitly tracked rows.
 
-1. [Genie](app/genie/turn.py) interprets the message in the current thread. Sarvam proposes structured intent. Python validates it and resolves references against displayed choices. A bare "make it two" without a clear target needs a question. With one selected line it means set the quantity to two.
-2. [Search](app/catalog/search.py) applies the conditions to each dish. One dish must satisfy them together. "Under ₹300" caps integer prices at ₹299. The saved diet and allergy still apply when omitted from the message.
-3. "Add the first one" selects a displayed ID. Genie checks the menu and cart. The [cart service](app/commerce/cart.py) prices the proposed basket from catalogue rows. Two ₹272 portions would cost ₹544, so that edit fails and leaves the previous basket intact.
-4. [Checkout](app/commerce/checkout.py) returns a review. Genie displays it and waits for an affirmative answer to that revision. A yes to an offer of alternatives authorizes a search only.
-5. A successful placement creates a receipt and clears the cart. Read the order by its returned ID. The browser receives status updates independently of the conversation.
-
-## Tool boundary
-
-[Registration](app/transport/mcp/tools.py) and [input and result models](app/commerce/contracts.py) define the wire contract. Use discovery for complete schemas. Owners come from authentication. The server determines prices and approval stage.
-
-| Tool | Responsibility |
-| --- | --- |
-| `search_restaurants` | Rank matching restaurants and qualifying dishes with prices and ETAs. |
-| `get_menu` | Return variants and eligibility reasons for one restaurant. |
-| `view_cart` | Read the current basket and version before an edit. |
-| `add_to_cart` | Add, set, replace or remove. Destructive edits need the current version. Switching restaurants requires a separate acknowledgement. |
-| `preview_order` | Reprice and validate the basket, then issue a timed confirmation ID. |
-| `place_order` | Consume a valid review and return either a second review or the receipt. |
-| `track_order` | Return the owner's current stage and cancellation eligibility. |
-| `cancel_order` | Cancel before preparation and restore tracked stock once. |
-
-HTTP rejects invalid authentication before dispatch. A known tool can return `isError` with a business code such as `OVER_BUDGET`. A successful empty search means the filters yielded no matches. Clients should read structured content once and avoid feeding duplicate text representations to a model.
-
-## Identity
-
-`app/accounts/routes.py` handles HTTP, cookies and error status codes. `schemas.py` validates inputs and `service.py` owns account transactions. `app/core/security.py` supplies credential and CSRF checks. `app/core/database.py` creates sessions from `app/core/settings.py` configuration.
-
-- A regular customer sends a login, password and profile to `POST /api/signup`. The profile needs a city, address, latitude, longitude, diet and allergen list. Login names are case-insensitive. Passwords use Argon2id.
-- `POST /api/login` returns a CSRF token and sets a 12-hour Secure, HttpOnly browser cookie. Use `GET /api/profile` to recover the CSRF token. Include it in `X-CSRF-Token` for profile edits, assistant-token issuance, revocation and logout.
-- `PATCH /api/profile` increments the revision for a material change. Submit the address and both coordinates together when moving. This keeps future travel estimates tied to the displayed destination.
-- `POST /api/me/tokens` creates a one-hour assistant token for the current account. `DELETE /api/me/tokens/{id}` revokes it. Logout revokes the browser session. A separate assistant token has its own lifetime.
-- `POST /api/eval/token` always creates a fresh user, profile, empty cart and two-hour bearer token in one transaction. Missing budgets default to ₹1,000. City-only test users receive simulated points defined in `app/catalog/cities.py`. Supported diets are veg, Jain, eggetarian and nonveg, all lowercase on the wire.
-- Only credential digests are stored. The server checks purpose, expiry and revocation for each request. An MCP session ID cannot select an owner. Browser cookies cannot authenticate MCP. The database counts login, signup and token requests separately by source IP and minute.
-
-## Data ownership and concurrency
-
-| State | Invariant |
-| --- | --- |
-| Users, profiles, credentials and delegations | A credential resolves one owner. A profile revision identifies the delivery details and food rules reviewed. |
-| Restaurants and dishes | The importer preserves 120 restaurant IDs and 3,000 dish IDs. Descriptions are untrusted and excluded from model-facing results. |
-| Carts and lines | One basket per user and one restaurant per basket. The cart version changes on edits. |
-| Reviews and requests | A review binds an owner to a snapshot. A request record supports retries using the original inputs. |
-| Orders and order lines | A receipt preserves the purchased basket and destination independently of later edits. |
-| Threads and turns | Revisions protect pending questions from stale tabs. Retrying a completed turn ID replays its events. |
-
-[Write operations](app/commerce/operations.py) lock the owner row so concurrent edits and checkout for one customer serialize. The version check rejects a stale replacement after another tab changes the basket. [Food rules](app/commerce/policy.py) enforce diet, Jain eligibility, listed allergens, open status, city and whole-cart budget. The dataset supplies no stock counts. [Inventory](app/commerce/inventory.py) only debits explicitly tracked rows, which allows isolated last-serving tests.
-
-## Why confirmation lives in code
-
-A model can misunderstand a reply. An external assistant can bypass Genie entirely. Both must present a valid confirmation ID to commerce. A direct client is responsible for asking its human for approval. The server can verify the credential and reviewed state, but cannot observe that conversation.
+## Checkout and approval
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant T as Commerce
-    participant D as PostgreSQL
-    C->>T: preview_order
-    T->>D: Save owner, snapshot, stage and deadline
-    T-->>C: Review and first ID
-    C->>T: place_order after approval
-    T->>D: Check owner, state, deadline and fresh quote
+    actor U as Customer
+    participant A as Assistant
+    participant C as Commerce
+    participant P as PostgreSQL
+    A->>C: preview_order
+    C->>P: Save snapshot, owner, stage and deadline
+    C-->>A: Review and first confirmation ID
+    A-->>U: Show basket, total and destination
+    U->>A: Yes
+    A->>C: place_order with first ID
+    C->>P: Lock, reprice and verify active review
     opt Total above ₹2,000
-        T-->>C: Second review and distinct ID
-        C->>T: place_order after another approval
-        T->>D: Repeat checks against original deadline
+        C-->>A: Second review with distinct ID
+        A-->>U: Ask again
+        U->>A: Yes
+        A->>C: place_order with second ID
+        C->>P: Revalidate against original deadline
     end
-    T->>D: Record order, consume review and clear cart atomically
-    T-->>C: Receipt
+    C->>P: Consume review, create receipt and clear cart atomically
+    C-->>A: Order ID and status
 ```
 
-A review expires after five minutes. The snapshot includes line items, prices, cart version, destination, profile revision and restrictions. A same-price swap still changes it. A new preview supersedes the previous one. Checkout checks database time after lock waits and checks the placement timestamp before committing. Failed placement rolls back stock allocation. At exactly ₹2,000 one approval suffices. Eight ₹272 portions total ₹2,176 and require two.
+[Checkout](app/commerce/checkout.py) binds each review to its owner, cart contents, prices, profile revision, restrictions and destination. A same-price swap invalidates the review. A new preview supersedes the previous one. The five-minute expiry is checked again after lock waits. A failed placement rolls back inventory changes.
 
-[Genie approval recovery](app/genie/approvals.py) uses a digest in thread state and an active owner-scoped database record. A different worker can resolve a still-valid review. An expired or changed review requires a fresh preview.
+At ₹2,000 one approval suffices. Eight ₹272 portions cost ₹2,176 and require two separate approvals. [Genie](app/genie/approvals.py) matches each affirmative reply to the pending question. External clients must ask their users for consent. Commerce can verify the review and its stage, but cannot observe the client’s conversation.
 
-## Time, streaming and memory
+## Persistent state
 
-- [Delivery ETA](app/catalog/eta.py) assumes parallel cooking. Add the longest preparation time to the great-circle travel time at 20 km/h rounded up to whole minutes. City-only profiles use simulated coordinates. The catalogue open flag controls availability.
-- [Order status](app/commerce/orders.py) uses elapsed database time since placement. The simulator changes from PLACED to ACCEPTED at 20 seconds, PREPARING at 40, OUT_FOR_DELIVERY at 70 and DELIVERED at 100. Cancellation must finish before 40 seconds. No background job is needed after a restart.
-- [Chat SSE](app/genie/chat.py) streams tool events and chunks of verified reply text. Sarvam produces structured intent, so the first text chunk follows validation. [Browser events](app/web/events.py) carry cart and delivery updates. Snapshot refresh provides a fallback.
-- [Opt-in memory](app/genie/history.py) looks at up to ten delivered, uncancelled orders in the same city within 90 days. Suggestions must still pass current menu checks. Voice input fills an editable draft. It cannot place an order by itself.
+| Records | Ownership and lifecycle |
+| --- | --- |
+| Users, profiles and credentials | [Authentication](app/core/security.py) resolves the owner on every request. Passwords use Argon2id. Browser sessions use secure HttpOnly cookies and CSRF checks. Assistant tokens last one hour and evaluation tokens last two. |
+| Restaurants and dishes | [Seeding](app/catalog/seed.py) preserves the original 120 restaurant and 3,000 dish IDs. Each dish belongs to one restaurant. |
+| Carts, cart lines and reviews | One versioned cart per owner, one restaurant per cart. Reviews store confirmation digests. Request IDs support safe identical retries. |
+| Orders and order lines | Each purchase preserves its reviewed snapshot. [Tracking](app/commerce/orders.py) derives status from database time, so restarts preserve progress. |
+| Threads, turns and model usage | Completed turn IDs can be replayed. Usage records track provider status, token counts and estimated cost. [Opt-in memory](app/genie/history.py) considers up to ten delivered orders in the current city within 90 days. |
 
-See the [setup and client guide](README.md) and [evaluation evidence](EVALUATION.md). The [remote SDK test](tests/test_remote_mcp.py) exercises both successful orders and invalid requests across two accounts.
+## What the browser receives
+
+[Chat](app/genie/chat.py) streams tool events and verified reply chunks after intent validation. [Server-sent events](app/web/events.py) update cart and delivery state, with snapshot refresh as a fallback. Voice dictation fills an editable draft and requires the customer to send it.
+
+The simulator advances from **PLACED** to **ACCEPTED** at 20 seconds, **PREPARING** at 40, **OUT_FOR_DELIVERY** at 70 and **DELIVERED** at 100. Cancellation must finish before preparation and restores tracked stock only once. This accelerated clock is independent of the delivery ETA.
