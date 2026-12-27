@@ -106,6 +106,7 @@ def dish_fragment(phrase):
     return phrase.strip(" ,.!?")
 
 
+OPTION_SUFFIX = re.compile(r"\s+(?:options?|choices?|suggestions?)(?: please)?$")
 GENERIC = r"(?:suggestions?|recommendations?|ideas?|options?|choices?|specialities|something|anything|food|meals?|lunch|breakfast|dinner|dishes|dish)"
 DIET_MEAL = rf"(?:(?:please |can you )?(?:show|find|get|suggest|recommend)(?: me)? )?(?:a |an |some )?(?:light )?(?:{VEG})(?: friendly)? (?:light )?{GENERIC}(?: please)?"
 OUTLET = r"(?:order|show(?: me)? (?:options|food)|recommend something|suggest something) from ([\w' -]+? \d{1,5})(?:,? (?:please|(?:whatever|anything|something) (?:they|you) (?:recommend|suggest)|any (?:suggestions|recommendations)))?"
@@ -148,6 +149,13 @@ def grounded_search(s, proposal, words):
         raise ValueError("ungrounded dish")
     if query and query not in words:
         query = dish_fragment(query)
+        query = OPTION_SUFFIX.sub("", query)
+    if re.search(r"\bhot (?:options?|choices?|food|meals?)\b", s) and not re.search(
+        r"\bnot hot\b", s
+    ):
+        proposal = proposal.model_copy(update={"spice": "hot"})
+        if query == "hot":
+            query = ""
     residual = re.sub(rf"\b(?:{'|'.join(ALLERGIES.values())})[ -]free\b", "", query)
     residual = re.sub(
         rf"\b(?:{VEG}|{GENERIC}|light|any|some|a|an)\b", "", residual
@@ -161,6 +169,8 @@ def grounded_search(s, proposal, words):
     )
     if literal and not query and not proposal.ordinal:
         phrase = re.sub(rf"^(?:{'|'.join(SORTS)})\s+", "", literal[1])
+        if phrase not in words:
+            phrase = OPTION_SUFFIX.sub("", phrase)
         # Preserve an unknown named dish. Availability is determined only by search.
         generic = rf"{GENERIC}|{VEG}|mild|spicy|cheapest|fastest|these|those|them|more|it|light|quick|some|a|an|hot|low|heat|please|less|not"
         if phrase in words or (
@@ -189,16 +199,19 @@ def display_reference(s, display):
     )
     if not match:
         return None
-    if (
-        len(display) < 2
-        or (match[2] == "cheaper" and len(display) != 2)
-        or any("total" not in c for c in display)
-    ):
+    if match[2] == "cheaper" and len(display) != 2:
+        return Intent(goal="clarify")
+    return lowest_total(display, add=match[1] == "add")
+
+
+def lowest_total(display, *, add=False):
+    """Resolve only unique minima from the server's displayed prices."""
+    if len(display) < 2 or any("total" not in c for c in display):
         return Intent(goal="clarify")
     prices = [c["total"] for c in display]
     if prices.count(min(prices)) != 1:
         return Intent(goal="clarify")
     return Intent(
-        goal="add" if match[1] == "add" else "select",
+        goal="add" if add else "select",
         ordinal=prices.index(min(prices)) + 1,
     )

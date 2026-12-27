@@ -9,6 +9,9 @@ Use veg_only for vegetarian or Jain. Do not infer ingredients or heat from diet.
 Light is a preference, not a spice level. Use exclusions for allergens, including free-from requests.
 Omit sort unless the user explicitly ranks results. Never output null for sort or exclusions.
 A recommendation or comparison never grants permission to change a cart.
+For the lowest price among displayed choices use goal compare with sort cheapest. Do not guess a position.
+Exclude only ingredients the user asks to avoid. Keep ingredients in the dish name.
+Words like options and choices are not part of a dish name.
 Examples when the fields are supported:
 "Any lunch ideas without milk?" => {"goal":"browse","exclusions":["dairy"]}
 "List rajma" => {"goal":"browse","query":"rajma"}

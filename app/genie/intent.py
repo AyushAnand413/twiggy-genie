@@ -157,6 +157,26 @@ def position_text(message):
     return re.sub(rf"\b(?:{'|'.join(SORTS)})\s+first\b", "", message)
 
 
+def requested_exclusions(s):
+    """Scope negative wording to an ingredient or list, not the whole dish name."""
+    if not re.search(NEGATION, s):
+        return []
+    item = rf"(?<!\w)(?:{'|'.join(ALLERGIES.values())})(?![\w\u0900-\u0963])"
+    group = rf"{item}(?:(?:\s+(?:or|and|aur)\s+|\s*[,/&+]\s*){item})*"
+    clauses = re.findall(
+        rf"\b(?:no|without|avoid|exclude|allergic to|allergy to|bina|free of|free from)\s+{group}"
+        rf"|{group}(?:[ -]free|\s+(?:nahi|nahin|allergy|mat))\b",
+        s,
+    )
+    if not clauses and not re.search(r"\bnot spicy\b", s):
+        raise ValueError("Please clarify the exclusion.")
+    return [
+        key
+        for key, pattern in ALLERGIES.items()
+        if re.search(rf"(?<!\w)(?:{pattern})(?![\w\u0900-\u0963])", " ".join(clauses))
+    ]
+
+
 def validate(message: str, i: Intent) -> Intent:
     """Check hard constraints and write evidence independently of proposed steps."""
     s = message.casefold().replace("’", "'").strip()
@@ -207,12 +227,8 @@ def validate(message: str, i: Intent) -> Intent:
     require(times == ([str(i.max_eta_minutes)] if i.max_eta_minutes else []))
     require(vegetarian(s) == i.veg_only)
     negative = bool(re.search(NEGATION, s))
-    allergens = {
-        key
-        for key, p in ALLERGIES.items()
-        if re.search(rf"(?<!\w)(?:{p})(?![\w\u0900-\u0963])", s)
-    }
-    require(set(i.exclusions) == (allergens if negative else set()))
+    allergens = set(requested_exclusions(s))
+    require(set(i.exclusions) == allergens)
     if negative:
         rest = s
         for p in ALLERGIES.values():
@@ -400,17 +416,13 @@ def ground_literals(message, proposal):
             updates["quantity"] = count
         updates["veg_only"] = vegetarian(s)
         if re.search(NEGATION, s) and not proposal.exclusions:
-            updates["exclusions"] = [
-                key
-                for key, pattern in ALLERGIES.items()
-                if re.search(rf"(?<!\w)(?:{pattern})(?![\w\u0900-\u0963])", s)
-            ]
+            updates["exclusions"] = requested_exclusions(s)
         updates["query"] = discovery_query(s, updates.get("query", proposal.query))
         if re.search(r"\b(spicy|teekha|tikha)\b", s) and not re.search(
             r"\b(less|not)\b", s
         ):
             updates["spice"] = "hot"
-        if not re.search(
+        if proposal.goal != "compare" and not re.search(
             r"\b(cheap\w*|fast\w*|quick\w*|soon\w*|rated|rating|sasta|jaldi)\b", s
         ):
             updates["sort"] = "default"
@@ -642,6 +654,7 @@ async def interpret(message, safe_context, attempts):
         display_reference,
         explicit_search,
         grounded_search,
+        lowest_total,
     )
 
     direct = (
@@ -650,6 +663,8 @@ async def interpret(message, safe_context, attempts):
         or explicit_search(s)
     )
     if direct:
+        if direct.goal == "add" and "?" in message:
+            return Intent(goal="clarify")
         return direct
     goals = get_args(Intent.model_fields["goal"].annotation)
     context = {"recent": [g for g in safe_context.get("recent", []) if g in goals][-6:]}
@@ -731,6 +746,8 @@ async def interpret(message, safe_context, attempts):
                 message,
                 ground_followup(message, ground_literals(message, proposal), context),
             )
+            if result.goal == "compare" and result.filters() == {"sort": "cheapest"}:
+                return lowest_total(context.get("display", []))
             if result.goal == "browse" and result.query:
                 result.query = " ".join(
                     DISH_WORDS.get(word, word) for word in result.query.split()

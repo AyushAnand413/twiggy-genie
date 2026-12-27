@@ -221,3 +221,81 @@ def test_specialist_and_repair_share_dish_rules():
     ]
     assert all("Omit query entirely for broad discovery" in p for p in prompts)
     assert "Omit sort unless explicitly requested" in prompts[1]
+
+
+@pytest.mark.parametrize(
+    "message", ["Add the cheaper one?", "Add the cheapest option?"]
+)
+def test_price_question_never_writes(message):
+    active = {"display": [{"total": 220}, {"total": 110}]}
+    assert parse(message, context=active).goal == "clarify"
+
+
+def test_paraphrased_price_comparison_uses_displayed_totals():
+    active = {"display": [{"total": 220}, {"total": 110}]}
+    result = parse(
+        "Which of these costs less?",
+        {"goal": "compare", "sort": "cheapest"},
+        context=active,
+    )
+    assert result.goal == "select" and result.ordinal == 2
+    active["display"][1]["total"] = 220
+    assert (
+        parse(
+            "Which of these costs less?",
+            {"goal": "compare", "sort": "cheapest"},
+            context=active,
+        ).goal
+        == "clarify"
+    )
+
+
+@pytest.mark.parametrize(
+    "phrase,excluded",
+    [
+        ("without peanuts", ["peanut"]),
+        ("without peanuts and dairy", ["peanut", "dairy"]),
+        ("soy nahi", ["soy"]),
+        ("not spicy", []),
+    ],
+)
+def test_named_ingredient_is_not_an_exclusion(phrase, excluded):
+    result = parse(
+        "Show egg fried rice " + phrase, {"goal": "browse", "query": "egg fried rice"}
+    )
+    assert result.exclusions == excluded and result.query == "egg fried rice"
+
+
+@pytest.mark.parametrize(
+    "text,query,filters",
+    [
+        (
+            "List hot options without peanuts",
+            "hot options",
+            {"min_spice": 4, "exclusions": ["peanut"]},
+        ),
+        ("Dosa options please", "dosa options", {"query": "dosa"}),
+    ],
+)
+def test_options_are_not_dish_names(text, query, filters):
+    assert parse(text, {"goal": "browse", "query": query}).filters() == filters
+
+
+@pytest.mark.parametrize(
+    "text,filters",
+    [
+        ("Show uttapam options", {"query": "uttapam"}),
+        ("List hot choices without soy", {"min_spice": 4, "exclusions": ["soy"]}),
+    ],
+)
+def test_missing_option_query(text, filters):
+    assert parse(text, {"goal": "browse"}).filters() == filters
+
+
+def test_mixed_allergy_and_dish_cannot_silently_drop_restriction():
+    with pytest.raises(ValueError):
+        parse(
+            "Show egg fried rice without peanuts, allergic to dairy",
+            *[{"goal": "browse", "query": "egg fried rice", "exclusions": ["peanut"]}]
+            * 2,
+        )
