@@ -118,7 +118,13 @@ python -m app.catalog.seed data
 python -m uvicorn app.main:create_app --factory --no-access-log --host 127.0.0.1 --port 8000
 ```
 
-Replace the connection values before running. Check `GET /ready` after seeding. Use HTTPS for secure browser cookies. Direct MCP tools work without a model key. For natural language, supply `SARVAM_API_KEY` securely and set `GENIE_LIVE=true` in the server environment before startup. Live requests incur provider charges. Usage is recorded without an application spending cap.
+Replace the connection values before running. Check `GET /ready` after seeding. Use HTTPS for secure browser cookies. Direct MCP tools work without a model key. For natural language and voice, supply `SARVAM_API_KEY` securely and set `GENIE_LIVE=true` in the server environment before startup. Live requests incur provider charges. Usage is recorded without an application spending cap.
+
+### Test voice in the browser
+
+Use HTTPS or a loopback address such as `http://127.0.0.1:8000`. Open **Ask Genie**, tap the microphone and grant browser permission. After you pause, check that an editable transcript appears before you send anything. Try **Listen** on a reply. The speaker toggle also enables automatic playback for dictated requests.
+
+Speech uses the same Sarvam key as chat. Each transcription and spoken reply uses credits. Check `model_usage` for estimates by model. The text evaluation below does not measure speech quality, latency or cost.
 
 ## Run the evaluation locally
 

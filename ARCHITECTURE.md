@@ -15,6 +15,8 @@ flowchart TB
     DB[("Neon PostgreSQL")]
     Browser -->|Manual orders| Web
     Browser <-->|Chat| Chat
+    Browser <-->|Audio and text| Voice["FastAPI voice routes"]
+    Voice <-->|Transcription and speech| Speech["Sarvam Saaras v4 and Bulbul v4 Flash"]
     Chat -->|Use tools| MCP
     External -->|Use tools| MCP
     Web --> Core
@@ -29,6 +31,8 @@ flowchart TB
 A customer can order through the storefront, ask Genie in the same browser, or connect an external assistant. All three paths use the same menu prices, dietary rules and checkout checks. A customer signed in to the same account sees the same cart across those paths.
 
 Vercel hosts the website and one FastAPI application. The application handles accounts, chat, the MCP server and order processing. PostgreSQL stores customer profiles, menus, carts, conversations and receipts. Sarvam helps Genie understand language. The ordering service decides whether an item can enter the cart or an order can go through.
+
+The browser records up to 15 seconds after microphone permission. FastAPI sends the clip to Saaras through `POST /api/voice/transcribe`. The transcript stays in the composer until the customer sends it through normal chat. For playback, `POST /api/voice/speak` sends up to 240 characters of reply text to Bulbul. Both routes require a browser session and CSRF token, apply rate limits and keep the Sarvam key on the server. The usage ledger records estimates and request metadata without audio or reply text.
 
 The server checks for changes about every two seconds and alerts the website. The website then refreshes the cart and order status through the same MCP tools. The delivery simulator uses the time since placement, so restarting the application does not restart a delivery.
 
