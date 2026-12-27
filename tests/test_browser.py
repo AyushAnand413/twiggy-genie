@@ -156,3 +156,94 @@ def test_storefront(client):
         json={"confirmation_id": review["confirmation_id"]},
     )
     assert placed.json()["status"] == "PLACED"
+
+
+def test_dessert_with_reviewed_cart(client, seeded, live_server):
+    from test_checkout import add, buyer
+
+    headers = buyer(seeded, budget=500)
+    cart = add(client, headers, "D0618")
+    assert cart["total"] == 272
+
+    async def exercise():
+        async with (
+            live_server() as url,
+            httpx.AsyncClient(base_url=url, headers=headers, trust_env=False) as http,
+        ):
+            thread = str(uuid4())
+
+            async def turn(n, message):
+                response = await http.post(
+                    "/api/chat",
+                    json=dict(
+                        thread=thread,
+                        turn_id=str(uuid4()),
+                        expected_revision=n,
+                        reply_revision=n,
+                        text=message,
+                    ),
+                )
+                return [
+                    json.loads(line[5:])
+                    for line in response.text.splitlines()
+                    if line.startswith("data:")
+                ]
+
+            assert (await turn(0, "review"))[-2]["event"] == "review_ready"
+            for n, message in enumerate(
+                (
+                    "no recommed a dessert along with this",
+                    "i want to add dessert along with that",
+                ),
+                1,
+            ):
+                events = await turn(n, message)
+                answer = events[-1]["data"]
+                if isinstance(answer, dict):
+                    answer = answer["message"]
+                assert "Dosa Co 25" in answer and "₹228" in answer
+                assert [e["data"] for e in events if e["event"] == "tool_started"] == [
+                    "view_cart",
+                    "get_menu",
+                    "search_restaurants",
+                ]
+            assert "place_order" not in str(await turn(3, "yes"))
+            assert (await http.get("/api/cart")).json() == cart
+
+    asyncio.run(exercise())
+
+
+def test_side_choices_keep_restaurant_and_remaining_budget(client, seeded, live_server):
+    from test_checkout import add, buyer
+
+    headers = buyer(seeded, budget=300)
+    cart = add(client, headers, "D0151")
+
+    async def exercise():
+        async with (
+            live_server() as url,
+            httpx.AsyncClient(base_url=url, trust_env=False) as http,
+        ):
+            return await http.post(
+                "/api/chat",
+                headers=headers,
+                json=dict(
+                    thread=str(uuid4()),
+                    turn_id=str(uuid4()),
+                    expected_revision=0,
+                    text="suggest a dessert with this",
+                ),
+            )
+
+    response = asyncio.run(exercise())
+    events = [
+        json.loads(line[5:])
+        for line in response.text.splitlines()
+        if line.startswith("data:")
+    ]
+    options = events[-1]["data"]["choices"]
+    assert options and all(
+        item["restaurant_id"] == cart["restaurant_id"] and item["total"] <= 152
+        for item in options
+    )
+    assert client.get("/api/cart", headers=headers).json() == cart

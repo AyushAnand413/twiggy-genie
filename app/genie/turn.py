@@ -14,7 +14,7 @@ from app.genie.dialogue import (
     retain_selection,
 )
 from app.genie.history import favourites, metadata, order_ids
-from app.genie.intent import JAIN, Intent, interpret, rank
+from app.genie.intent import CUISINES, JAIN, Intent, interpret, rank
 from app.genie.mcp_client import ToolError
 from app.genie.provider import ProviderConnectionError
 from app.genie.quantity import describe_change
@@ -41,6 +41,40 @@ def cart_summary(cart):
 
 def limits(filters):
     return {k: v for k, v in filters.items() if k in Constraints.model_fields}
+
+
+async def side_options(ctx, category, profile, call, cart):
+    """Search only the current outlet. An accompaniment never authorizes a switch."""
+    menu = await call("get_menu", restaurant_id=cart.restaurant_id)
+    constraints = cart.constraints.narrow(Constraints(**limits(ctx.get("filters", {}))))
+    filters = constraints.model_dump(exclude_defaults=True)
+    remaining = (
+        min(profile["budget"], constraints.max_price or profile["budget"]) - cart.total
+    )
+    remember_cart(ctx, cart)
+    for field in ("selected", "compared", "outlets", "choices"):
+        ctx.pop(field, None)
+    ctx["filters"] = filters
+    if remaining <= 0:
+        return "There is no room left in your budget. Your cart is unchanged."
+    query = dict(
+        filters, restaurant_name=menu.name, cuisine=category, max_price=remaining
+    )
+    result = await call("search_restaurants", **query)
+    choices = [
+        public(c) for c in result.choices if c.restaurant_id == cart.restaurant_id
+    ]
+    if not choices:
+        return (
+            f"I couldn't find {category.lower()} at {menu.name} within the ₹{remaining} left. "
+            "One order can only include dishes from one restaurant. "
+            "I kept your cart unchanged. Say review to check out or ask for another side."
+        )
+    ctx["choices"] = choices
+    return {
+        "message": f"These fit the ₹{remaining} left at {menu.name}. Which would you like to add?",
+        "choices": choices,
+    }
 
 
 async def other_restaurants(ctx, filters, call):
@@ -234,6 +268,21 @@ async def run(engine, actor, t, state, call, attempts, vault, emit):
             ctx.pop("line", None)
             replacement = None
             remember_cart(ctx, opening_cart)
+        # Only handle a plain accompaniment here. Extra constraints need interpretation.
+        side = re.fullmatch(
+            r"(?:no[, ]+)?(?:i want to |please )?(?:recomm?en?d|suggest|show|add|find) "
+            r"(?:me )?(?:a |some )?([a-z ]+?) (?:along with|with|to go with|to) "
+            r"(?:this|that|it|my cart|my order)(?: please)?[.!?]?",
+            s,
+        )
+        if (
+            side
+            and not (t.outlet or t.browse or t.selection)
+            and (category := CUISINES.get(side[1]))
+        ):
+            cart = opening_cart or await call("view_cart")
+            if cart.lines:
+                return await side_options(ctx, category, profile, call, cart)
         hints = conversation(ctx, key[-1], s)
 
         if not (t.outlet or t.browse or t.selection) and not any(
