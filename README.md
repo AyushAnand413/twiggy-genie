@@ -124,7 +124,7 @@ The demo advances from PLACED to ACCEPTED at 20 seconds, PREPARING at 40, OUT_FO
 
 Open the site root to browse restaurants and menus. Guest mode starts a vegetarian Bengaluru profile on first interaction. You can change the city, budget, diet and exclusions from the location control. The menu and floating Genie assistant share one cart. All purchases are simulated.
 
-In supported browsers the microphone fills the composer for review before you send. The browser may use a remote speech service. The speaker button reads replies aloud. Both are optional. The site receives delivery-stage notifications on the authenticated SSE stream and falls back to refreshing snapshots when disconnected.
+In supported browsers the microphone fills the composer for review before you send. English dictation runs Whisper Tiny in a browser worker. The first recording loads Transformers.js from jsDelivr and quantized weights from Hugging Face. This can take a minute or more. Recordings stay on the device. Tap the microphone again to stop or wait for the 20-second limit. The speaker button reads replies aloud. Both are optional. The site receives delivery-stage notifications on the authenticated SSE stream and falls back to refreshing snapshots when disconnected.
 
 ## Chat with Genie
 

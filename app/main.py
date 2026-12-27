@@ -41,7 +41,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = config
     app.include_router(chat.router)
     app.include_router(events.router)
-    app.mount("/static", StaticFiles(directory=events.STATIC), name="static")
+    # Vercel serves public/ at the edge and omits it from the Python bundle.
+    if events.STATIC.is_dir():
+        app.add_api_route("/", events.page, methods=["GET"], include_in_schema=False)
+        app.mount("/static", StaticFiles(directory=events.STATIC), name="static")
 
     app.include_router(router)
     app.include_router(rest.router)

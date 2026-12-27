@@ -21,14 +21,13 @@ from app.genie.history import order_ids
 from app.genie.mcp_client import ToolError, connect
 from app.transport.contracts import Choice
 
-STATIC = Path(__file__).resolve().parents[2] / "static"
+STATIC = Path(__file__).resolve().parents[2] / "public" / "static"
 router = APIRouter()
 
 
-@router.get("/", include_in_schema=False)
 def page():
     return FileResponse(
-        STATIC / "index.html",
+        STATIC.parent / "index.html",
         headers={
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         },

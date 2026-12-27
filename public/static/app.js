@@ -892,7 +892,6 @@ async function checkout(expected_version, confirmation_id) {
   }
 }
 
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const mic = $("#dictate"),
   sound = $("#speak"),
   voiceStatus = $("#voiceStatus");
@@ -902,60 +901,52 @@ function voiceHint(message) {
   voiceStatus.textContent = message;
   voiceStatus.hidden = !message;
 }
-mic.hidden = !Recognition;
+mic.hidden = !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.Worker;
 sound.hidden = !window.speechSynthesis || !window.SpeechSynthesisUtterance;
-mic.onclick = () => {
+mic.onclick = async () => {
   if (recording) {
     recording.stop();
     return;
   }
+  if (busy) return;
   if (!voiceConsent) {
     voiceConsent = window.confirm(
-      "Your browser may send audio to its speech service. Review the transcript before sending. Start dictation?",
+      "Download English Whisper on first use? Audio stays on this device. Tap the mic again to stop, then review the text before sending.",
     );
     if (!voiceConsent) return;
   }
-  const listener = new Recognition();
-  listener.lang = "en-IN";
-  listener.continuous = false;
-  listener.interimResults = false;
-  const finish = () => {
-    if (recording !== listener) return;
-    recording = null;
-    input.readOnly = false;
-    mic.setAttribute("aria-pressed", "false");
-    if (voiceStatus.textContent === "Listening…") voiceHint("");
-    controls();
-  };
-  listener.onresult = (e) => {
-    if (recording !== listener) return;
-    const value = [input.value.trim(), e.results[0][0].transcript.trim()]
-      .filter(Boolean)
-      .join(" ");
-    if (value.length > input.maxLength) {
-      voiceHint("Too long. Please dictate a shorter message.");
-      return;
-    }
-    input.value = value;
-    voiceHint("Check the transcript before sending.");
-  };
-  listener.onerror = () => {
-    voiceHint("Voice input unavailable. You can type instead.");
-    finish();
-  };
-  listener.onend = finish;
+  const controller = new AbortController();
+  const current = { abort: () => controller.abort(), stop: () => controller.abort() };
+  recording = current;
   window.speechSynthesis?.cancel();
-  recording = listener;
   input.readOnly = true;
   controls();
   mic.setAttribute("aria-pressed", "true");
-  voiceHint("Listening…");
+  voiceHint("Preparing microphone...");
   try {
-    listener.start();
-  } catch {
-    listener.onerror();
+    const { dictate } = await import("./voice.js");
+    const transcript = await dictate(controller.signal, voiceHint, (stop) => {
+      current.stop = stop;
+    });
+    if (controller.signal.aborted) return;
+    if (!transcript) return voiceHint("No speech detected. Try again.");
+    const value = [input.value.trim(), transcript].filter(Boolean).join(" ");
+    if (value.length > input.maxLength)
+      return voiceHint("Too long. Please dictate a shorter message.");
+    input.value = value;
+    voiceHint("Check the transcript before sending.");
+  } catch (error) {
+    voiceHint(error.name === "NotAllowedError" ? "Allow microphone access to dictate." :
+      "Could not start local dictation. Retry or type instead.");
+  } finally {
+    if (controller.signal.aborted) voiceHint("");
+    recording = null;
+    input.readOnly = false;
+    mic.setAttribute("aria-pressed", "false");
+    controls();
   }
 };
+window.addEventListener("pagehide", () => recording?.abort());
 function readReply(box) {
   if (
     !box ||

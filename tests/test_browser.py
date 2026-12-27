@@ -175,13 +175,13 @@ def test_dessert_with_reviewed_cart(client, seeded, live_server):
             async def turn(n, message):
                 response = await http.post(
                     "/api/chat",
-                    json=dict(
-                        thread=thread,
-                        turn_id=str(uuid4()),
-                        expected_revision=n,
-                        reply_revision=n,
-                        text=message,
-                    ),
+                    json={
+                        "thread": thread,
+                        "turn_id": str(uuid4()),
+                        "expected_revision": n,
+                        "reply_revision": n,
+                        "text": message,
+                    },
                 )
                 return [
                     json.loads(line[5:])
@@ -227,12 +227,12 @@ def test_side_choices_keep_restaurant_and_remaining_budget(client, seeded, live_
             return await http.post(
                 "/api/chat",
                 headers=headers,
-                json=dict(
-                    thread=str(uuid4()),
-                    turn_id=str(uuid4()),
-                    expected_revision=0,
-                    text="suggest a dessert with this",
-                ),
+                json={
+                    "thread": str(uuid4()),
+                    "turn_id": str(uuid4()),
+                    "expected_revision": 0,
+                    "text": "suggest a dessert with this",
+                },
             )
 
     response = asyncio.run(exercise())
@@ -247,3 +247,30 @@ def test_side_choices_keep_restaurant_and_remaining_budget(client, seeded, live_
         for item in options
     )
     assert client.get("/api/cart", headers=headers).json() == cart
+
+
+def test_public_shell_and_lazy_voice(client):
+    from pathlib import Path
+
+    root = Path("public")
+    assert (root / "index.html").read_bytes() == client.get("/").content
+    js = client.get("/static/app.js").text
+    assert "SpeechRecognition" not in js
+    assert 'import("./voice.js")' in js
+    assert "whisper" not in (root / "index.html").read_text(encoding="utf8").lower()
+    for name in ("voice.js", "transcribe.js"):
+        assert client.get("/static/" + name).status_code == 200
+
+
+def test_api_without_public_bundle(seeded, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.core.settings import Settings
+    from app.main import create_app
+    from app.web import events
+
+    monkeypatch.setattr(events, "STATIC", tmp_path / "absent")
+    with TestClient(
+        create_app(Settings(public_origin="https://localhost:8000"))
+    ) as api:
+        assert api.get("/ready").status_code == 200
