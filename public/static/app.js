@@ -409,6 +409,15 @@ function render(box, events, rev) {
  }
  ${order ? orderHTML(order) : ""}
  ${tools.length ? `<details><summary>${tools.length} tool call${tools.length === 1 ? "" : "s"}</summary>${tools.map((t) => (typeof t === "string" ? esc(t) : esc(t.name) + " · " + (t.ok ? "OK" : "Failed") + " · " + t.ms + " ms")).join("<br>")}</details>` : ""}`;
+  const listen = document.createElement("button");
+  listen.className = "plain";
+  listen.setAttribute("aria-describedby", "voiceDisclosure");
+  listen.textContent = "Listen";
+  listen.onclick = () => {
+    if (playback && activeListen === listen) return stopPlayback();
+    readReply(box);
+  };
+  box.append(listen);
   if (
     reply?.retryable &&
     box.previousElementSibling.textContent !== "[private message]"
@@ -450,6 +459,10 @@ function exchange(message) {
 }
 async function chat(text, extra = {}) {
   if (busy || recording) return;
+  const spoken = dictated && text === input.value.trim();
+  dictated = false;
+  stopPlayback();
+  voiceHint("");
   hideCart();
   busy = true;
   controls();
@@ -500,7 +513,7 @@ async function chat(text, extra = {}) {
     }
     if (!events.some((e) => ["text", "error"].includes(e.event)))
       throw Error("Interrupted. Refresh before retrying.");
-    readReply(box);
+    if (spoken && sound.getAttribute("aria-pressed") === "true") readReply(box);
   } catch (e) {
     box.textContent =
       e.message + " Check your cart and orders before retrying.";
@@ -621,7 +634,7 @@ window.addEventListener("unhandledrejection", (e) => notify(e.reason.message));
 const mini = $("#mini"),
   launcher = $("#launcher");
 function closeMini() {
-  window.speechSynthesis?.cancel();
+  stopPlayback();
   recording?.abort();
   mini.hidden = true;
   launcher.hidden = false;
@@ -895,49 +908,48 @@ async function checkout(expected_version, confirmation_id) {
 const mic = $("#dictate"),
   sound = $("#speak"),
   voiceStatus = $("#voiceStatus");
-let recording = null,
-  voiceConsent = false;
+let recording = null;
 function voiceHint(message) {
   voiceStatus.textContent = message;
   voiceStatus.hidden = !message;
 }
-mic.hidden = !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.Worker;
-sound.hidden = !window.speechSynthesis || !window.SpeechSynthesisUtterance;
+mic.hidden = !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.AudioContext || !window.OfflineAudioContext;
+sound.hidden = false;
 mic.onclick = async () => {
   if (recording) {
     recording.stop();
     return;
   }
   if (busy) return;
-  if (!voiceConsent) {
-    voiceConsent = window.confirm(
-      "Download English Whisper on first use? Audio stays on this device. Tap the mic again to stop, then review the text before sending.",
-    );
-    if (!voiceConsent) return;
-  }
   const controller = new AbortController();
   const current = { abort: () => controller.abort(), stop: () => controller.abort() };
   recording = current;
-  window.speechSynthesis?.cancel();
+  stopPlayback();
   input.readOnly = true;
   controls();
   mic.setAttribute("aria-pressed", "true");
   voiceHint("Preparing microphone...");
   try {
+    const audio = audioContext();
     const { dictate } = await import("./voice.js");
-    const transcript = await dictate(controller.signal, voiceHint, (stop) => {
-      current.stop = stop;
-    });
+    const pcm = await dictate(audio, controller.signal, voiceHint, (stop) => {
+      current.stop = stop ?? current.abort;
+    }, $("#wave"));
+    if (!pcm) return voiceHint("No speech detected. Try again.");
+    await withSession(() => {});
+    const response = await voiceRequest("transcribe", pcm, controller.signal);
+    const {text: transcript} = await response.json();
     if (controller.signal.aborted) return;
     if (!transcript) return voiceHint("No speech detected. Try again.");
     const value = [input.value.trim(), transcript].filter(Boolean).join(" ");
     if (value.length > input.maxLength)
       return voiceHint("Too long. Please dictate a shorter message.");
     input.value = value;
+    dictated = true;
     voiceHint("Check the transcript before sending.");
   } catch (error) {
     voiceHint(error.name === "NotAllowedError" ? "Allow microphone access to dictate." :
-      "Could not start local dictation. Retry or type instead.");
+      "Dictation unavailable. Retry or type instead.");
   } finally {
     if (controller.signal.aborted) voiceHint("");
     recording = null;
@@ -946,33 +958,84 @@ mic.onclick = async () => {
     controls();
   }
 };
-window.addEventListener("pagehide", () => recording?.abort());
-function readReply(box) {
-  if (
-    !box ||
-    mini.hidden ||
-    recording ||
-    sound.getAttribute("aria-pressed") !== "true"
-  )
-    return;
-  const text = [
-    ...box.querySelectorAll(":scope > p,.card h3,.review h3,.order strong"),
-  ]
-    .map((el) => el.textContent)
-    .join(". ");
+let playback, player, context, activeListen, dictated = false;
+function audioContext() {
+  context ??= new AudioContext();
+  if (context.state === "suspended") context.resume().catch(() => {});
+  return context;
+}
+function stopPlayback() {
+  if (activeListen) activeListen.textContent = "Listen";
+  activeListen = null;
+  playback?.abort();
+  playback = null;
+  player?.stop();
+  player = null;
+  window.speechSynthesis?.cancel();
+}
+window.addEventListener("pagehide", () => {
+  recording?.abort();
+  stopPlayback();
+});
+async function voiceRequest(path, body, signal) {
+  const response = await fetch("/api/voice/" + path, {
+    method: "POST",
+    headers: {
+      "X-CSRF-Token": profile.csrf_token,
+      "Content-Type": typeof body === "string" ? "text/plain" : "application/octet-stream",
+    },
+    body, signal,
+  });
+  if (!response.ok) throw Error("Voice unavailable");
+  return response;
+}
+async function readReply(box) {
+  if (!box || mini.hidden || recording) return;
+  const full = [...box.querySelectorAll(":scope > p,.card h3,.review h3,.order strong")]
+    .slice(0, 3).map(el => el.textContent).join(". ");
+  const text = full.length <= 240 ? full : full.slice(0,210).replace(/\s+\S*$/, "") + "... See chat for details.";
   if (!text) return;
-  speechSynthesis.cancel();
-  const speech = new SpeechSynthesisUtterance(text);
-  speech.lang = /[\u0900-\u097f]/.test(text) ? "hi-IN" : "en-IN";
-  speech.onerror = (e) => {
-    if (!["canceled", "interrupted"].includes(e.error))
-      voiceHint("Audio unavailable. You can read the reply above.");
-  };
-  speechSynthesis.speak(speech);
+  stopPlayback();
+  activeListen = box.querySelector(":scope > button.plain");
+  if (activeListen) activeListen.textContent = "Stop";
+  playback = new AbortController();
+  const { signal } = playback;
+  try {
+    const audio = audioContext();
+    const response = await voiceRequest("speak", text, signal);
+    const buffer = await audio.decodeAudioData(await response.arrayBuffer());
+    if (signal.aborted) return;
+    if (audio.state !== "running") throw Error("Playback blocked");
+    player = audio.createBufferSource();
+    player.buffer = buffer;
+    player.connect(audio.destination);
+    player.onended = () => {
+      if (!signal.aborted) stopPlayback();
+    };
+    player.start();
+  } catch {
+    if (signal.aborted) return;
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+      stopPlayback();
+      return voiceHint("Audio unavailable. You can read the reply above.");
+    }
+    const speech = new SpeechSynthesisUtterance(text);
+    speech.lang = /[\u0900-\u097f]/.test(text) ? "hi-IN" : "en-IN";
+    speech.onend = () => { if (!signal.aborted) stopPlayback(); };
+    speech.onerror = () => {
+      if (signal.aborted) return;
+      stopPlayback();
+      voiceHint("Audio unavailable. Read the reply above.");
+    };
+    speechSynthesis.speak(speech);
+  }
 }
 sound.onclick = () => {
   const enabled = sound.getAttribute("aria-pressed") !== "true";
   sound.setAttribute("aria-pressed", String(enabled));
-  if (enabled) readReply($("#feed .answer:last-child"));
-  else speechSynthesis.cancel();
+  if (enabled) {
+    if (window.AudioContext) audioContext();
+    readReply($("#feed .answer:last-child"));
+  } else stopPlayback();
 };
+input.addEventListener("input", () => { if (!input.value.trim()) dictated = false; });

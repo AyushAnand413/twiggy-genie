@@ -105,8 +105,9 @@
         <div class="spacer"></div>
         <button
           id="speak"
-          aria-label="Read replies aloud"
-          title="Read replies aloud"
+          aria-describedby="voiceDisclosure"
+          aria-label="Read latest reply and enable spoken voice replies"
+          title="Read latest reply and enable spoken voice replies"
           aria-pressed="false"
           hidden
         >
@@ -127,11 +128,13 @@
         <button id="reset" class="plain">＋ New chat</button
         ><button id="preferences" class="plain"></button>
       </div>
+      <canvas id="wave" width="360" height="28" aria-hidden="true" hidden></canvas>
       <small id="voiceStatus" role="status" hidden></small>
       <form id="miniComposer">
         <button
           type="button"
           id="dictate"
+          aria-describedby="voiceDisclosure"
           aria-label="Dictate message"
           aria-pressed="false"
           title="Dictate message"
@@ -148,6 +151,7 @@
           autocomplete="off"
         /><button aria-label="Send to Genie"><i data-icon="send"></i></button>
       </form>
+      <small id="voiceDisclosure">Sarvam processes voice clips and replies you play.</small>
     </section>
     <dialog>
       <div class="heading">
