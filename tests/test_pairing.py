@@ -193,3 +193,20 @@ def test_named_side_only_searches_cart_outlet(seeded, live_server):
         c["restaurant_id"] == "R025" and "Jeera Rice" in c["dish_name"]
         for c in found["choices"]
     )
+
+
+def test_fresh_spicy_search_with_paneer_in_cart(seeded, live_server):
+    first, pair, others = conversation(
+        seeded,
+        live_server,
+        [
+            "Spicy food under \u20b9500",
+            "suggest dosa along with this chole bhature",
+            "see other dishes",
+        ],
+        "D0618",
+    )
+    assert any(c["dish_name"] == "Chole Bhature" for c in first["choices"])
+    assert "Kadai Paneer" in pair["message"] and "Chole Bhature" in pair["message"]
+    assert "90 left" in pair["message"] and not pair.get("choices")
+    assert "227 left" in others["message"] and not others.get("choices")

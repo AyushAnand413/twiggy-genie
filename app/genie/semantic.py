@@ -136,6 +136,22 @@ OUTLET = r"(?:order|show(?: me)? (?:options|food)|recommend something|suggest so
 
 def explicit_search(s):
     """Resolve only complete, unambiguous read-only phrases without model guesses."""
+    # A complete browse request stays read-only even after a checkout question.
+    meal = re.fullmatch(
+        r"(?:(?:show|find|suggest)(?: me)? )?(spicy|mild) (?:food|meals?|dishes|options) "
+        r"(under|below|up to|within) \u20b9?\s*(\d{1,9})(?: rupees)?",
+        s,
+    )
+    if meal:
+        return validate(
+            s,
+            Intent(
+                goal="browse",
+                spice="hot" if meal[1] == "spicy" else "mild",
+                limit=int(meal[3]),
+                comparator="strict" if meal[2] in {"under", "below"} else "inclusive",
+            ),
+        )
     # A known exclusion cannot vouch for a second unrecognised free-from clause.
     rest = re.sub(rf"\b(?:{'|'.join(ALLERGIES.values())})[ -]free\b", "", s)
     if re.search(r"\b[\w-]+[ -]free\b|\bfree (?:of|from)\b", rest):
