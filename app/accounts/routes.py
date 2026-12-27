@@ -6,7 +6,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from app.accounts import service
 from app.accounts.schemas import EvalProfile, Login, ProfileEdit, Signup, TokenResponse
 from app.core.database import DB
-from app.core.security import COOKIE, LIFETIMES, Principal, browser_user, csrf, throttle
+from app.core.security import (
+    COOKIE,
+    LIFETIMES,
+    Principal,
+    authenticate,
+    browser_user,
+    csrf,
+    throttle,
+)
 
 router = APIRouter(prefix="/api")
 Browser = Annotated[Principal, Depends(browser_user)]
@@ -28,6 +36,20 @@ def _session_response(response: Response, token: str):
         max_age=int(LIFETIMES["session"].total_seconds()),
     )
     return {"csrf_token": csrf(token)}
+
+
+@router.post("/guest", status_code=201)
+def guest(request: Request, response: Response, db: DB):
+    if COOKIE in request.cookies:
+        try:
+            authenticate(db, request.cookies[COOKIE], browser=True)
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+        else:
+            raise HTTPException(409, "A session already exists")
+    throttle(request, db, "guest", 15)
+    return _session_response(response, service.guest(db))
 
 
 @router.post("/signup", status_code=201)

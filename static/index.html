@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Twiggy Genie · Food delivery</title>
+    <link rel="icon" href="/static/genie.svg" />
+    <link
+      rel="preload"
+      href="/static/dm.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="preload" href="/static/market.webp" as="image" />
+    <link rel="stylesheet" href="/static/styles.css?v=8.0" />
+    <script type="module" src="/static/app.js?v=8.0"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="brand" href="/"
+          ><img
+            src="/static/genie.svg"
+            alt=""
+            width="45"
+            height="45"
+          />Twiggy</a
+        >
+        <button id="location" class="plain">
+          <i data-icon="pin"></i><span>Bengaluru</span><i data-icon="down"></i>
+        </button>
+        <div class="search">
+          <i data-icon="search"></i
+          ><input
+            id="search"
+            type="search"
+            placeholder="Search for restaurants or dishes"
+            aria-label="Search for restaurants or dishes"
+            maxlength="100"
+            autocomplete="off"
+          />
+        </div>
+        <button class="plain" id="orders">
+          <i data-icon="receipt"></i><span>Orders</span>
+        </button>
+        <button id="account" class="plain">Sign in</button>
+        <button id="bar">
+          <i data-icon="bag"></i> <span>Cart</span> <b id="count">0</b>
+        </button>
+      </nav>
+    </header>
+    <main>
+      <section id="market">
+        <div id="discovery">
+          <div class="heading">
+            <h1>What’s on your mind?</h1>
+            <div class="arrows">
+              <button id="prev" aria-label="Previous dishes">←</button
+              ><button id="next" aria-label="More dishes">→</button>
+            </div>
+          </div>
+          <div id="categories"></div>
+          <div class="heading"><h2 id="nearby">Restaurants near you</h2></div>
+          <div id="filters">
+            <select aria-label="Sort restaurants" id="sort">
+              <option value="rating">Top rated</option>
+              <option value="eta">Fastest delivery</option>
+              <option value="price">Lowest price</option>
+            </select>
+            <button data-filter="fast">Under 30 min</button
+            ><button data-filter="cheap">Under ₹250</button
+            ><button data-filter="mild">Mild spice</button
+            ><button id="diet"></button>
+            <button id="clear" hidden>Clear all</button>
+          </div>
+        </div>
+        <div id="results" aria-live="polite">Finding restaurants…</div>
+      </section>
+      <aside hidden>
+        <div class="heading">
+          <h2><i data-icon="bag"></i> Your cart</h2>
+          <button id="closeCart" aria-label="Close cart">×</button
+          ><small id="sync">Connecting</small>
+        </div>
+        <div id="cart"></div>
+        <div id="tracking"></div>
+      </aside>
+    </main>
+    <div id="shade" hidden></div>
+    <button
+      id="launcher"
+      aria-label="Chat with Genie"
+      aria-controls="mini"
+      aria-expanded="false"
+    >
+      <img src="/static/genie.svg" alt="" width="38" height="38" /><span
+        >Ask Genie</span
+      >
+    </button>
+    <section id="mini" aria-label="Genie side chat" hidden>
+      <div class="miniHead">
+        <img src="/static/genie.svg" width="36" height="36" alt="" />
+        <strong>Genie</strong>
+        <div class="spacer"></div>
+        <button
+          id="speak"
+          aria-label="Read replies aloud"
+          title="Read replies aloud"
+          aria-pressed="false"
+          hidden
+        >
+          <i data-icon="sound"></i>
+        </button>
+        <button id="minimize" aria-label="Minimize chat" title="Minimize chat">
+          −
+        </button>
+      </div>
+      <div id="hello">
+        <h2>What sounds good?</h2>
+        <p>Tell me your budget, how spicy you like it, or anything to avoid.</p>
+        <button class="add">Spicy food under ₹500</button>
+        <button class="add">Mild meals under ₹350</button>
+      </div>
+      <div id="feed" role="log" aria-label="Conversation" hidden></div>
+      <div id="extras" hidden>
+        <button id="reset" class="plain">＋ New chat</button
+        ><button id="preferences" class="plain"></button>
+      </div>
+      <small id="voiceStatus" role="status" hidden></small>
+      <form id="miniComposer">
+        <button
+          type="button"
+          id="dictate"
+          aria-label="Dictate message"
+          aria-pressed="false"
+          title="Dictate message"
+          hidden
+        >
+          <i data-icon="mic"></i>
+        </button>
+        <input
+          id="message"
+          aria-label="Message Genie"
+          placeholder="Ask Genie…"
+          maxlength="600"
+          required
+          autocomplete="off"
+        /><button aria-label="Send to Genie"><i data-icon="send"></i></button>
+      </form>
+    </section>
+    <dialog>
+      <div class="heading">
+        <h2 id="title"></h2>
+        <button id="close" aria-label="Close">×</button>
+      </div>
+      <div id="panel"></div>
+      <p role="alert" id="error"></p>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

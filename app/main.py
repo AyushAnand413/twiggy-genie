@@ -6,6 +6,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -19,6 +20,7 @@ from app.genie import chat
 from app.genie.dialogue import Vault
 from app.transport import rest
 from app.transport.mcp.server import MCP
+from app.web import events
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -39,6 +41,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = config
     app.state.vault = Vault()
     app.include_router(chat.router)
+    app.include_router(events.router)
+    app.mount("/static", StaticFiles(directory=events.STATIC), name="static")
 
     app.include_router(router)
     app.include_router(rest.router)
@@ -89,7 +93,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             (perf_counter() - start) * 1000,
             request_id,
         )
-        response.headers["Cache-Control"] = "no-store"
+        response.headers["Cache-Control"] = (
+            "public, max-age=3600"
+            if request.url.path.startswith("/static/") and response.status_code == 200
+            else "no-store"
+        )
         return response
 
     @app.get("/health")

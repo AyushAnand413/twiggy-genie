@@ -1,5 +1,9 @@
 """Project server state into bounded, non-authoritative conversation hints."""
 
+import re
+
+from app.genie.intent import ORDINALS
+
 
 def remember_cart(ctx, cart):
     ctx["cart"] = [
@@ -14,7 +18,7 @@ def remember_cart(ctx, cart):
     ctx["version"] = cart.version
 
 
-def conversation(ctx, pending):
+def conversation(ctx, pending, message=""):
     def option(item):
         return {
             key: item[key]
@@ -31,14 +35,19 @@ def conversation(ctx, pending):
             if key in item
         }
 
+    display = ctx.get("outlets") or ctx.get("choices", [])
+    # Relative questions refer to the compared cards. Explicit positions can
+    # still reference the original list, whose order never changed.
+    if ctx.get("compared") and not re.search(
+        rf"\b(?:{'|'.join(ORDINALS)})\b", message.casefold()
+    ):
+        display = display[: ctx["compared"]]
     return {
         "pending": pending,
         "recent": ctx.get("recent", [])[-6:],
         "filters": ctx.get("filters", {}),
         "focus": bool(ctx.get("line")),
-        "display": [
-            option(row) for row in (ctx.get("outlets") or ctx.get("choices", []))[:5]
-        ],
+        "display": [option(row) for row in display[:5]],
         "selected": option(ctx.get("selected", {})),
         "cart": ctx.get("cart", []),
         "history": ctx.get("history", [])[-4:],

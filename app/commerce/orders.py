@@ -34,6 +34,20 @@ def _stage(seconds: float) -> str:
     return "DELIVERED"
 
 
+def recent_stages(db: Session, actor: Principal) -> dict[str, str]:
+    """Project the same database-clock stages as track_order for browser notifications."""
+    rows = db.execute(
+        text("""SELECT id, cancelled_at,
+        EXTRACT(EPOCH FROM statement_timestamp()-placed_at) AS elapsed
+        FROM orders WHERE user_id=:uid ORDER BY placed_at DESC,id LIMIT 4"""),
+        {"uid": actor.user_id},
+    )
+    return {
+        str(row.id): "CANCELLED" if row.cancelled_at else _stage(row.elapsed)
+        for row in rows
+    }
+
+
 def _owned(db, uid, order_id, *, lock=False):
     row = db.execute(
         text(_ORDER_QUERY + (" FOR UPDATE" if lock else "")),

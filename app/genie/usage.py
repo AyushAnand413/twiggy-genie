@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.genie import timing
 from app.genie.model_output import invalid_number, unique_object
-from app.genie.provider import Attempts, Unavailable
+from app.genie.provider import Attempts, ProviderConnectionError, Unavailable
 
 
 def cost(prompt, completion):
@@ -113,7 +113,7 @@ def provider(engine, settings):
                     },
                 )
         except TimeoutError as exc:
-            raise ValueError("Timed out") from exc
+            raise ProviderConnectionError("Timed out") from exc
         await run_in_threadpool(
             record_response,
             engine,
@@ -122,7 +122,7 @@ def provider(engine, settings):
             int((monotonic() - start) * 1000),
         )
         if r.status_code >= 500:
-            raise ValueError("Provider unavailable")
+            raise ProviderConnectionError("Provider unavailable")
         if r.status_code != 200:
             raise Unavailable
         try:

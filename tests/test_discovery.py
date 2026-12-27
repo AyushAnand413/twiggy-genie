@@ -3,6 +3,29 @@ import asyncio
 import pytest
 
 from app.genie.intent import Intent, ground_literals, interpret, validate
+from app.genie.semantic import displayed_selection
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Masala Dosa",
+        "please choose the masala dosa!",
+        "Pick MASALA   DOSA large please",
+    ],
+)
+def test_named_selection_uses_display_order(message):
+    choices = [{"dish_name": "Dabeli"}, {"dish_name": "Masala Dosa (Large)"}]
+    assert displayed_selection(message, choices) == Intent(goal="select", ordinal=2)
+
+
+def test_named_selection_requires_a_unique_whole_name():
+    choices = [{"dish_name": "Dosa (Regular)"}, {"dish_name": "Dosa (Large)"}]
+    assert displayed_selection("select dosa", choices).goal == "clarify"
+    assert displayed_selection("Dosa (Large)", choices).ordinal == 2
+    assert displayed_selection("Dosa (Large)", choices * 2).goal == "clarify"
+    for message in ["don't select dosa", "select dosa without milk", "select idli"]:
+        assert displayed_selection(message, choices) is None
 
 
 @pytest.mark.parametrize(
@@ -124,8 +147,15 @@ def test_profile_change_required_for_jain_on_ordinary_veg(monkeypatch):
 
     monkeypatch.setattr(turn, "metadata", lambda *_: {"revision": 1, "diet": "veg"})
     state = SimpleNamespace(context={}, revision=1, pending="")
-    request = SimpleNamespace(
-        text="Please find Jain meals", thread="x", reply_revision=None
+    from uuid import uuid4
+
+    from app.genie.state import Turn
+
+    request = Turn(
+        text="Please find Jain meals",
+        thread=uuid4(),
+        turn_id=uuid4(),
+        expected_revision=0,
     )
     reply = asyncio.run(
         turn.run(
@@ -140,3 +170,13 @@ def test_profile_change_required_for_jain_on_ordinary_veg(monkeypatch):
         )
     )
     assert "profile diet to Jain" in reply
+
+
+def test_applied_spice_is_not_a_dish_name():
+    from app.genie.semantic import grounded_search
+
+    text = "A hot vegetarian meal"
+    intent = Intent(goal="browse", spice="hot", veg_only=True, query=text)
+    assert grounded_search(text, intent, set()).query is None
+    named = intent.model_copy(update={"query": "hot chocolate"})
+    assert grounded_search("hot chocolate", named, set()).query == "hot chocolate"
